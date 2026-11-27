@@ -79,11 +79,12 @@ npm run dev
 ```bash
 npm run lint         # ESLint
 npx tsc --noEmit     # TypeScript 타입 검사
+npm test             # Vitest 단위 테스트
 npm run build        # 프로덕션 빌드
 npm run start        # 빌드 결과 실행
 ```
 
-현재 `package.json`에는 `test` 스크립트가 정의되어 있지 않습니다. 자동화 테스트는 테스트 도구와 스크립트를 설정한 후 실행합니다.
+단위 테스트는 `tests/`에 있으며, 촬영 세션의 상태 전이와 촬영 결과 보존을 브라우저 없이 검증합니다.
 
 ## 작업 디렉터리
 

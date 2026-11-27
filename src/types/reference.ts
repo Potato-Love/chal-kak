@@ -1,3 +1,16 @@
-// Reference 메타데이터·분석 데이터·선택 계약을 정의할 위치입니다.
-// 구체적인 계약은 Reference 기능 구현 시 확정합니다.
-export {};
+import type { CaptureMode } from "./capture";
+import type { CompositionData, PoseData } from "./pose";
+
+export interface ReferenceData {
+  readonly id: string;
+  readonly analysisVersion: string;
+  readonly pose: PoseData;
+  readonly composition: CompositionData;
+}
+
+/** 검증을 통과한 분석을 사용자가 명시적으로 선택한 경우에만 생성한다. */
+export interface ReferenceSelection {
+  readonly reference: ReferenceData;
+  readonly mode: CaptureMode;
+  readonly selectedAtMs: number;
+}

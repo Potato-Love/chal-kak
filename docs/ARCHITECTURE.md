@@ -190,18 +190,20 @@ stateDiagram-v2
 | 계약 | 핵심 필드/책임 |
 |---|---|
 | `Landmark` | x/y, 선택적 z·visibility·presence, 해부학적 좌우 의미 |
-| `PoseData` | 이미지 랜드마크 + 사용 가능한 world landmarks + 좌표계·미러·신뢰도 메타데이터 |
-| `ReferenceData` | Reference 메타데이터, PoseData, CompositionData, 분석 버전 |
-| `ReferenceSelection` | 활성 Reference ID/데이터, 촬영 모드, 선택 시각 및 유효성; Library 미리보기와 분리 |
+| `PoseData` | 원본 프레임 픽셀 크기, 이미지 랜드마크, 선택적 world landmarks |
+| `ReferenceData` | Reference ID, PoseData, CompositionData, 분석 버전 |
+| `ReferenceSelection` | 사용자가 명시적으로 선택한 검증된 Reference 데이터, 촬영 모드, 선택 시각 |
 | `CompositionData` | 인물 Bounding Box·중심·크기·프레임 기준·여백 |
 | `PoseMatchResult` | 관절·Segment별 2D 오차, 검출 가능 여부, hard-match 판정, 3D 보조 비교 |
 | `CompositionMatchResult` | 경계·중심·크기별 오차, 허용치 및 판정 |
 | `OrientationResult` | 몸통·머리 방향, 얼굴/눈 신뢰도, 촬영 품질 게이트 |
-| `MatchSnapshot` | 촬영 시각·Reference·모드·유효성·Pose/Composition/Orientation 판정의 불변 스냅샷 |
+| `MatchSnapshot` | 촬영 시각·Reference ID·모드·전체 판정·Pose와 선택적 Composition/Orientation 판정. 분석 불가와 불일치를 구분 |
 | `GuidanceAction` | actor, phase, cueKey, text, priority, 심각도 및 안정화 상태 |
-| `CaptureResult` | 촬영 Blob, 시간, MatchSnapshot, Review 진단(라우트 간 일시 유지) |
+| `CaptureResult` | 촬영 Blob과 MatchSnapshot. Review 진단은 이후 스냅샷에서 계산 |
 
 타입 구현은 `src/types/`가 최종 기준이다. Pose/Landmark/Composition 데이터는 `pose.ts`, Reference 계약은 `reference.ts`, 비교 결과와 안내는 `matching.ts`, 촬영 모드와 결과는 `capture.ts`에 둔다. 기존 `pose.ts`의 비교·촬영 타입 import는 호환성을 위해 재내보내기로 유지한다. 실시간 일치 판정에 0~100 점수를 강제하지 않는다. **진단용 품질 점수**는 `PostCaptureDiagnosis`의 별도 출력으로 둘 수 있다.
+
+촬영 세션의 순수 상태 전이는 `idle → ready → review`다. 선택과 재촬영은 새 촬영 시도 ID를 발급한다. 촬영이 시작될 때의 시도 ID와 현재 Reference ID·모드가 맞는 결과만 받아 판정 데이터를 복사한다. 재촬영은 선택과 모드를 유지하고, 완료 또는 Reference 변경은 이전 결과를 폐기한다. 선택·촬영 시각은 Unix epoch 밀리초다.
 
 ## 8. 실시간 분석 및 Guidance 파이프라인
 
@@ -293,8 +295,8 @@ Reference의 **저장 위치**는 분석 엔진의 인터페이스를 바꾸지 
 
 ## 11. 좌표계·성능·안정성
 
-- 원본 카메라 좌표, MediaPipe 이미지 정규화 좌표, Canvas의 표시/Crop 좌표를 구분한다.
-- 전면 카메라의 시각적 좌우 반전과 해부학적 Landmark의 Left/Right 의미 교환은 별도 처리한다.
+- Reference와 Live Pose는 미러링·표시 크롭 전 원본 프레임의 왼쪽 위를 원점으로 사용한다. x/y는 각각 원본 너비·높이로 정규화한다. 인물 경계와 여백은 같은 기준으로 CompositionData에 기록한다.
+- Canvas에 맞춘 크롭과 미리보기 좌우 반전은 표시 단계에서 적용한다. 랜드마크 인덱스의 해부학적 좌우 의미를 유지한다.
 - 영상이 실제로 바뀐 경우에만 재추론하는 등 불필요한 반복 계산을 제한한다.
 - Pose/Face 추론의 실행 주기와 해상도를 분리하고 모바일 FPS·발열·배터리 영향을 실측한다.
 - `detectForVideo`와 같은 동기 처리로 메인 스레드가 길게 차단되는지 검증하고, 필요 시 추론 분리 또는 작업 스케줄을 개선한다.

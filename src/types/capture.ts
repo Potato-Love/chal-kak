@@ -1,6 +1,27 @@
-// 촬영 모드와 촬영 결과의 공통 타입을 정의합니다.
+import type {
+  CompositionMatchResult,
+  MatchAssessment,
+  MatchStatus,
+  PoseMatchResult,
+} from "./matching";
 
-export type CaptureMode =
-  | "pose"
-  | "full-composition";
+export type CaptureMode = "pose" | "full-composition";
 
+export interface MatchSnapshot {
+  readonly referenceId: string;
+  readonly mode: CaptureMode;
+  /** Unix epoch milliseconds. */
+  readonly capturedAtMs: number;
+  readonly status: MatchStatus;
+  readonly pose: MatchAssessment<{
+    readonly matched: PoseMatchResult["matched"];
+    readonly jointErrors: Readonly<PoseMatchResult["jointErrors"]>;
+  }>;
+  readonly composition?: MatchAssessment<Readonly<CompositionMatchResult>>;
+  readonly orientation?: MatchStatus;
+}
+
+export interface CaptureResult {
+  readonly photo: Blob;
+  readonly snapshot: MatchSnapshot;
+}

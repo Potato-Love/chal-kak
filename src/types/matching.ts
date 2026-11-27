@@ -23,3 +23,9 @@ export interface GuidanceCue {
   priority: number;
 }
 
+export type MatchStatus = "matched" | "not-matched" | "unavailable";
+
+export type MatchAssessment<T> =
+  | { readonly status: "available"; readonly result: T }
+  | { readonly status: "unavailable" };
+
