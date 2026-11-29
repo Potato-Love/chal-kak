@@ -6,7 +6,9 @@ import type { MatchStatus } from "../../../types/matching";
 import type { PoseData } from "../../../types/pose";
 import { guideFrame } from "../../composition/composition-matcher";
 import { evaluateLiveMatch } from "../../guidance/live-match";
+import { getAnalysisFeedback } from "../../guidance/analysis-feedback";
 import { usableLandmark } from "../../matching/match-policy";
+import { compareOrientation } from "../../orientation/orientation-analyzer";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
 
@@ -56,6 +58,12 @@ function CameraGuideAttempt({
   const { width, height } = guideFrame;
   const { points, targetBounds } = match;
   const compositionMode = mode === "full-composition";
+  const feedback = live.phase === "tracking"
+    ? getAnalysisFeedback(current, match, compositionMode || autoEnabled)
+    : undefined;
+  const direction = compareOrientation(reference.pose, current);
+  const directionFeedback = direction.torso === "not-matched" ? "몸통 방향을 레퍼런스에 맞춰 보세요." :
+    direction.head === "not-matched" ? "고개 방향을 레퍼런스에 맞춰 보세요." : undefined;
   const color = match.status === "matched" ? "#4ade80" : "#fbbf24";
 
   return (
@@ -115,7 +123,7 @@ function CameraGuideAttempt({
           <>
             <span>자세 · {labels[match.pose]}</span>
             {compositionMode && <span>구도 · {labels[match.composition]}</span>}
-            {!current && <span>카메라에 전신이 보이게 서 주세요.</span>}
+            {(feedback ?? directionFeedback) && <span className="basis-full">{feedback ?? directionFeedback}</span>}
           </>
         )}
       </div>

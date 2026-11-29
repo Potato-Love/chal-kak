@@ -3,16 +3,22 @@ import type { ReferenceData } from "../../types/reference";
 import { validateReference } from "./reference-validator";
 
 // Increment when the model, SDK, or validation policy changes.
-const analysisVersion = "pose-full-1";
+export const referenceAnalysisVersion = "pose-full-1";
 const successfulAnalysis = new Map<string, ReferenceData>();
 
 export async function analyzeReference(entry: { id: string; imageUrl: string }) {
-  const key = `${analysisVersion}:${entry.id}`;
+  const key = `${referenceAnalysisVersion}:${entry.id}`;
   const cached = successfulAnalysis.get(key);
   if (cached) return { ok: true as const, reference: cached };
 
+  const result = await analyzeReferenceImage(entry.id, entry.imageUrl);
+  if (result.ok) successfulAnalysis.set(key, result.reference);
+  return result;
+}
+
+export async function analyzeReferenceImage(id: string, imageUrl: string) {
   const image = new Image();
-  image.src = entry.imageUrl;
+  image.src = imageUrl;
   try {
     await image.decode();
   } catch {
@@ -26,13 +32,22 @@ export async function analyzeReference(entry: { id: string; imageUrl: string }) 
     return { ok: false as const, message: "사진 분석을 시작할 수 없습니다. 다시 시도해 주세요." };
   }
 
-  const result = validateReference(
-    entry.id,
-    analysisVersion,
+  return validateReference(
+    id,
+    referenceAnalysisVersion,
     { width: image.naturalWidth, height: image.naturalHeight },
     detected.landmarks,
     detected.worldLandmarks,
   );
-  if (result.ok) successfulAnalysis.set(key, result.reference);
-  return result;
+}
+
+export type ReferenceAnalysis = Awaited<ReturnType<typeof analyzeReferenceImage>>;
+
+export async function analyzeReferenceBlob(id: string, blob: Blob): Promise<ReferenceAnalysis> {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await analyzeReferenceImage(id, url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

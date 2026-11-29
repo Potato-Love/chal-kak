@@ -1,3 +1,53 @@
-// 몸통·머리 방향 및 얼굴·눈 신뢰도 분석 구현 위치입니다.
-// 현재는 디렉터리 구조만 준비하며 기능은 아직 구현하지 않습니다.
-export {};
+import type { PoseData } from "../../types/pose";
+import type { DirectionAssessment } from "../../types/capture-diagnostics";
+import type { MatchStatus } from "../../types/matching";
+import { worldJoint } from "../pose/body-local-3d-comparator";
+import { matchPolicy, usableLandmark } from "../matching/match-policy";
+
+function torsoYaw(pose: PoseData) {
+  const left = worldJoint(pose, 11);
+  const right = worldJoint(pose, 12);
+  const leftHip = worldJoint(pose, 23);
+  const rightHip = worldJoint(pose, 24);
+  if (!left || !right || !leftHip || !rightHip) return;
+  const x = (left[0] - right[0] + leftHip[0] - rightHip[0]) / 2;
+  const z = (left[2] - right[2] + leftHip[2] - rightHip[2]) / 2;
+  if (Math.hypot(x, z) < 0.08) return;
+  return Math.atan2(z, x) * 180 / Math.PI;
+}
+
+function head(pose: PoseData) {
+  const { landmarks, frame } = pose;
+  const nose = landmarks[0];
+  const left = landmarks[7];
+  const right = landmarks[8];
+  if (!usableLandmark(nose, 0.60) || !usableLandmark(left, 0.60) || !usableLandmark(right, 0.60)) return;
+  const dx = (left.x - right.x) * frame.width;
+  const dy = (left.y - right.y) * frame.height;
+  const width = Math.hypot(dx, dy);
+  if (!Number.isFinite(width) || width < 24) return;
+  const noseX = (nose.x - (left.x + right.x) / 2) * frame.width;
+  const noseY = (nose.y - (left.y + right.y) / 2) * frame.height;
+  return {
+    yawProxy: (noseX * dx + noseY * dy) / (width * width),
+    tilt: Math.atan2(dy, dx) * 180 / Math.PI,
+  };
+}
+
+function angleDelta(left: number, right: number) {
+  return Math.abs(((left - right + 540) % 360) - 180);
+}
+
+export function compareOrientation(reference: PoseData, current?: PoseData): DirectionAssessment {
+  if (!current) return { torso: "unavailable", head: "unavailable" };
+  const expectedYaw = torsoYaw(reference);
+  const actualYaw = torsoYaw(current);
+  const torso: MatchStatus = expectedYaw === undefined || actualYaw === undefined
+    ? "unavailable" : angleDelta(expectedYaw, actualYaw) <= matchPolicy.torsoDirectionDegrees ? "matched" : "not-matched";
+  const expectedHead = head(reference);
+  const actualHead = head(current);
+  const headMatch: MatchStatus = !expectedHead || !actualHead ? "unavailable" :
+    Math.abs(expectedHead.yawProxy - actualHead.yawProxy) <= matchPolicy.headDirectionRatio &&
+    angleDelta(expectedHead.tilt, actualHead.tilt) <= matchPolicy.headTiltDegrees ? "matched" : "not-matched";
+  return { torso, head: headMatch };
+}

@@ -66,6 +66,19 @@ export default function ReviewPage() {
         {diagnosis.tip && <p className="mt-2">{diagnosis.tip}</p>}
       </section>
       <CapturePhoto result={result} />
+      {diagnosis.details && (
+        <section aria-label="추가 사진 진단">
+          <h2 className="mb-2 font-semibold">추가 사진 진단</h2>
+          <dl className="grid gap-1 text-sm">
+            {diagnosis.details.map(detail => (
+              <div key={detail.label} className="flex justify-between gap-4">
+                <dt>{detail.label}</dt>
+                <dd>{detail.result}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
       <ReviewSave key={session.attemptId} result={result} />
       <div className="flex flex-wrap gap-2">
         <button type="button" className="rounded border px-3 py-2" onClick={() => {

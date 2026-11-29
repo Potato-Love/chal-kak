@@ -37,8 +37,9 @@ export function useLivePose(
       if (!detector) return;
       lastInferenceAt = Math.max(now, lastInferenceAt + 1);
       try {
-        const landmarks = detector.detectForVideo(source, lastInferenceAt).landmarks[0];
-        return landmarks ? { frame: { width, height }, landmarks } : undefined;
+        const detected = detector.detectForVideo(source, lastInferenceAt);
+        const landmarks = detected.landmarks[0];
+        return landmarks ? { frame: { width, height }, landmarks, worldLandmarks: detected.worldLandmarks[0] } : undefined;
       } catch {
         detector.close();
         detector = undefined;

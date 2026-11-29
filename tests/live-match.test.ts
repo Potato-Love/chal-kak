@@ -3,6 +3,7 @@ import type { Landmark, PoseData } from "../src/types/pose";
 import type { ReferenceData } from "../src/types/reference";
 import { matchComposition, projectLandmarks, subjectComposition } from "../src/features/composition/composition-matcher";
 import { evaluateLiveMatch } from "../src/features/guidance/live-match";
+import { getAnalysisFeedback } from "../src/features/guidance/analysis-feedback";
 import { matchPose } from "../src/features/pose/pose-matcher";
 
 function sample(): PoseData {
@@ -68,5 +69,45 @@ describe("live 2D matching", () => {
     expect(evaluateLiveMatch(reference, offFrame, "full-composition").status).toBe("unavailable");
     expect(evaluateLiveMatch(reference, offFrame, "pose").status).toBe("matched");
     expect(matchComposition(reference.composition, undefined)).toEqual({ status: "unavailable" });
+  });
+});
+
+describe("unavailable analysis feedback", () => {
+  const pose = sample();
+  const reference: ReferenceData = {
+    id: "ref", analysisVersion: "test", pose, composition: subjectComposition(pose.landmarks)!,
+  };
+
+  it("asks the user to enter the frame when the model did not detect a person", () => {
+    const match = evaluateLiveMatch(reference, undefined, "pose");
+    expect(getAnalysisFeedback(undefined, match, false)).toContain("인물을 찾지 못했습니다.");
+  });
+
+  it("identifies a low-confidence joint and suggests showing it to the camera", () => {
+    const landmarks = pose.landmarks.map((joint, index) => index === 15 ? { ...joint, visibility: 0.1 } : joint);
+    const current = { ...pose, landmarks };
+    const match = evaluateLiveMatch(reference, current, "pose");
+    expect(match.pose).toBe("unavailable");
+    expect(getAnalysisFeedback(current, match, false)).toContain("왼쪽 손목 부위가 잘 보이지 않습니다.");
+  });
+
+  it("detects a limb outside the visible crop without changing the pose-only verdict", () => {
+    const current = {
+      frame: { width: 600, height: 400 },
+      landmarks: pose.landmarks.map(point => ({ ...point, x: 0.25 + (point.x + 0.34) / 2 })),
+    };
+    const match = evaluateLiveMatch(reference, current, "pose");
+    expect(match).toMatchObject({ pose: "matched", composition: "unavailable" });
+    expect(getAnalysisFeedback(current, match, false)).toBeUndefined();
+    expect(getAnalysisFeedback(current, match, true)).toContain("화면 밖에 있습니다.");
+  });
+
+  it("reports overlapping joints as a geometry issue and clears the hint when tracking recovers", () => {
+    const landmarks = [...pose.landmarks];
+    landmarks[15] = landmarks[13];
+    const current = { ...pose, landmarks };
+    const match = evaluateLiveMatch(reference, current, "pose");
+    expect(getAnalysisFeedback(current, match, false)).toContain("관절 각도를 계산하기 어렵습니다.");
+    expect(getAnalysisFeedback(pose, evaluateLiveMatch(reference, pose, "pose"), false)).toBeUndefined();
   });
 });

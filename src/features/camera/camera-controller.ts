@@ -2,11 +2,77 @@ function stopStream(stream: MediaStream) {
   for (const track of stream.getTracks()) track.stop();
 }
 
+export type CameraFacing = "user" | "environment";
+
+export interface ActiveCamera {
+  facing?: CameraFacing;
+  deviceId?: string;
+}
+
+export interface CameraRequest {
+  facing: CameraFacing;
+  previous?: ActiveCamera;
+}
+
+function cameraSettings(stream: MediaStream): ActiveCamera {
+  const settings = stream.getVideoTracks()[0]?.getSettings();
+  const facing = settings?.facingMode;
+  return {
+    facing: facing === "user" || facing === "environment" ? facing : undefined,
+    deviceId: settings?.deviceId,
+  };
+}
+
+function canRestore(error: unknown) {
+  return error instanceof DOMException && ["OverconstrainedError", "NotFoundError", "NotReadableError"]
+    .includes(error.name);
+}
+
+export async function openCameraPreview(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+  devices: Pick<MediaDevices, "getUserMedia">,
+  request: CameraRequest,
+) {
+  const previous = request.previous;
+  try {
+    const stream = await attachCameraPreview(video, signal, async () => {
+      const opened = await devices.getUserMedia({
+        audio: false,
+        video: { facingMode: previous ? { exact: request.facing } : { ideal: request.facing } },
+      });
+      const camera = cameraSettings(opened);
+      const changedDevice = previous?.deviceId && camera.deviceId && previous.deviceId !== camera.deviceId;
+      if (previous && (camera.facing ? camera.facing !== request.facing : !changedDevice)) {
+        stopStream(opened);
+        throw new DOMException("Requested camera unavailable", "OverconstrainedError");
+      }
+      return opened;
+    });
+    if (!stream) return;
+    const camera = cameraSettings(stream);
+    return {
+      stream,
+      camera: { ...camera, facing: camera.facing ?? (previous ? request.facing : undefined) },
+      restored: false,
+    };
+  } catch (error) {
+    if (!previous || signal.aborted || !canRestore(error)) throw error;
+    const stream = await attachCameraPreview(video, signal, () => devices.getUserMedia({
+      audio: false,
+      video: previous.deviceId ? { deviceId: { exact: previous.deviceId } } :
+        { facingMode: { ideal: previous.facing ?? "environment" } },
+    }));
+    if (!stream) return;
+    return { stream, camera: cameraSettings(stream), restored: true };
+  }
+}
+
 export async function attachCameraPreview(
   video: HTMLVideoElement,
   signal: AbortSignal,
   requestStream: () => Promise<MediaStream>,
-): Promise<void> {
+): Promise<MediaStream | undefined> {
   if (signal.aborted) return;
 
   const stream = await requestStream();
@@ -23,6 +89,7 @@ export async function attachCameraPreview(
   try {
     video.srcObject = stream;
     await video.play();
+    if (!signal.aborted) return stream;
   } catch (error) {
     signal.removeEventListener("abort", release);
     if (signal.aborted) return;

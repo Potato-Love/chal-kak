@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useAccount } from "../../auth/use-account";
+import { PhotoShareControls } from "../../sharing/components/photo-share-controls";
 import { deletePhoto, downloadPhoto, listPhotos, type GalleryPhoto } from "../photo-repository";
 
-export function PrivateGallery() {
+export function PrivateGallery({ sharingAvailable }: { sharingAvailable: boolean }) {
   const account = useAccount();
   if (account.status === "checking") return <p role="status">로그인 상태를 확인하고 있습니다.</p>;
   if (account.status === "unconfigured") return <p>개인 사진첩이 아직 연결되지 않았습니다.</p>;
@@ -18,12 +19,12 @@ export function PrivateGallery() {
         <p>{account.email ?? "로그인했습니다."}</p>
         <Link href="/login" className="underline">계정 관리</Link>
       </div>
-      <PhotoPages key={account.id} ownerId={account.id} />
+      <PhotoPages key={account.id} ownerId={account.id} sharingAvailable={sharingAvailable} />
     </>
   );
 }
 
-function PhotoPages({ ownerId }: { ownerId: string }) {
+function PhotoPages({ ownerId, sharingAvailable }: { ownerId: string; sharingAvailable: boolean }) {
   const [page, setPage] = useState(0);
   const [revision, setRevision] = useState(0);
 
@@ -36,6 +37,7 @@ function PhotoPages({ ownerId }: { ownerId: string }) {
     <PhotoPage
       key={`${page}:${revision}`}
       ownerId={ownerId}
+      sharingAvailable={sharingAvailable}
       page={page}
       onPage={setPage}
       onReload={reload}
@@ -43,8 +45,9 @@ function PhotoPages({ ownerId }: { ownerId: string }) {
   );
 }
 
-function PhotoPage({ ownerId, page, onPage, onReload }: {
+function PhotoPage({ ownerId, sharingAvailable, page, onPage, onReload }: {
   ownerId: string;
+  sharingAvailable: boolean;
   page: number;
   onPage: (page: number) => void;
   onReload: () => void;
@@ -77,7 +80,7 @@ function PhotoPage({ ownerId, page, onPage, onReload }: {
       <ul className="grid grid-cols-2 gap-4">
         {result.photos.map(photo => (
           <li key={photo.name}>
-            <PhotoCard ownerId={ownerId} photo={photo} onDeleted={onReload} />
+            <PhotoCard ownerId={ownerId} photo={photo} sharingAvailable={sharingAvailable} onDeleted={onReload} />
           </li>
         ))}
       </ul>
@@ -89,9 +92,10 @@ function PhotoPage({ ownerId, page, onPage, onReload }: {
   );
 }
 
-function PhotoCard({ ownerId, photo, onDeleted }: {
+function PhotoCard({ ownerId, photo, sharingAvailable, onDeleted }: {
   ownerId: string;
   photo: GalleryPhoto;
+  sharingAvailable: boolean;
   onDeleted: () => void;
 }) {
   const [preview, setPreview] = useState<string | null>();
@@ -148,6 +152,7 @@ function PhotoCard({ ownerId, photo, onDeleted }: {
         </>
       )}
       {photo.createdAt && <time dateTime={photo.createdAt}>{new Date(photo.createdAt).toLocaleDateString("ko-KR")}</time>}
+      {sharingAvailable && deleteState === "idle" && <PhotoShareControls name={photo.name} />}
       {deleteState === "idle" && (
         <button type="button" className="self-start underline" onClick={() => setDeleteState("confirm")}>사진 삭제</button>
       )}

@@ -4,6 +4,7 @@ import type {
   MatchStatus,
   PoseMatchResult,
 } from "./matching";
+import type { CaptureDiagnostics } from "./capture-diagnostics";
 
 export type CaptureMode = "pose" | "full-composition";
 
@@ -19,7 +20,7 @@ export interface MatchSnapshot {
     readonly segmentErrors?: PoseMatchResult["segmentErrors"];
   }>;
   readonly composition?: MatchAssessment<Readonly<CompositionMatchResult>>;
-  readonly orientation?: MatchStatus;
+  readonly diagnostics?: CaptureDiagnostics;
 }
 
 export interface CaptureResult {

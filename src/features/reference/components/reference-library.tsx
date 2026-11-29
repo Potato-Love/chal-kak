@@ -5,48 +5,68 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { CaptureMode } from "../../../types/capture";
+import { useAccount } from "../../auth/use-account";
 import { useCaptureSession } from "../../session/capture-session-provider";
 import { defaultReferences } from "../default-references";
 import { analyzeReference } from "../reference-analysis";
+import { AccountReferences, LocalReferences, type ChooseReference } from "./user-references";
 
 export function ReferenceLibrary() {
   const router = useRouter();
   const { dispatch } = useCaptureSession();
-  const request = useRef(0);
-  const busy = useRef(false);
+  const account = useAccount();
+  const ownerId = account.status === "signed-in" ? account.id : undefined;
+  const active = useRef<{ controller: AbortController; scope: "device" | "account" } | null>(null);
   const [mode, setMode] = useState<CaptureMode>("pose");
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState<string>();
+  const [cloudRevision, setCloudRevision] = useState<{ ownerId: string; version: number }>();
 
   useEffect(() => {
     dispatch({ type: "reset" });
     return () => {
-      request.current += 1;
-      busy.current = false;
+      active.current?.controller.abort();
+      active.current = null;
       // App Router may preserve the Library while another route is visible.
       setPending(undefined);
     };
   }, [dispatch]);
 
-  async function select(entry: (typeof defaultReferences)[number], selectedAtMs: number) {
-    if (busy.current) return;
-    busy.current = true;
-    const id = ++request.current;
-    setPending(entry.id);
-    setError(undefined);
-    const result = await analyzeReference(entry);
-    if (id !== request.current) return;
-    if (!result.ok) {
-      busy.current = false;
-      setError(result.message);
+  useEffect(() => {
+    return () => {
+      if (active.current?.scope !== "account") return;
+      active.current.controller.abort();
+      active.current = null;
       setPending(undefined);
-      return;
+    };
+  }, [ownerId]);
+
+  async function select(
+    key: string,
+    load: Parameters<ChooseReference>[1],
+    selectedAtMs: number,
+    scope: "device" | "account",
+  ) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = { controller, scope };
+    setPending(key);
+    setError(undefined);
+    try {
+      const result = await load(controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.ok) {
+        dispatch({ type: "select", selection: { reference: result.reference, mode, selectedAtMs } });
+        router.push("/camera");
+        setPending(undefined);
+        return;
+      }
+      setError(result.message);
+    } catch {
+      if (controller.signal.aborted) return;
+      setError("레퍼런스 사진을 불러오지 못했습니다. 다시 시도해 주세요.");
     }
-    dispatch({
-      type: "select",
-      selection: { reference: result.reference, mode, selectedAtMs },
-    });
-    router.push("/camera");
+    active.current = null;
     setPending(undefined);
   }
 
@@ -70,13 +90,17 @@ export function ReferenceLibrary() {
           포즈와 구도 따라하기
         </label>
       </fieldset>
+      {pending && <p role="status">레퍼런스 사진을 분석하고 있습니다.</p>}
+      {error && <p role="alert">{error}</p>}
+      <section aria-label="기본 레퍼런스">
+      <h2 className="mb-3 text-lg font-semibold">기본 레퍼런스</h2>
       <ul className="grid grid-cols-2 gap-3">
         {defaultReferences.map(entry => (
           <li key={entry.id}>
             <button
               type="button"
               disabled={pending !== undefined}
-              onClick={() => { void select(entry, Date.now()); }}
+              onClick={() => { void select(entry.id, () => analyzeReference(entry), Date.now(), "device"); }}
               className="w-full overflow-hidden rounded-lg border border-current focus-visible:outline-2 disabled:cursor-wait"
             >
               <span className="block aspect-[3/4]">
@@ -87,8 +111,20 @@ export function ReferenceLibrary() {
           </li>
         ))}
       </ul>
-      {pending && <p role="status">레퍼런스 사진을 분석하고 있습니다.</p>}
-      {error && <p role="alert">{error}</p>}
+      </section>
+      <LocalReferences
+        disabled={pending !== undefined}
+        ownerId={ownerId}
+        choose={(key, load) => { void select(key, load, Date.now(), "device"); }}
+        onUploaded={id => setCloudRevision(current => ({ ownerId: id, version: (current?.version ?? 0) + 1 }))}
+      />
+      <AccountReferences
+        key={ownerId ? `${ownerId}:${cloudRevision?.ownerId === ownerId ? cloudRevision.version : 0}` : "guest"}
+        ownerId={ownerId}
+        canSignIn={account.status === "signed-out"}
+        disabled={pending !== undefined}
+        choose={(key, load) => { void select(key, load, Date.now(), "account"); }}
+      />
     </main>
   );
 }

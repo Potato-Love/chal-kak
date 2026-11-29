@@ -12,11 +12,11 @@ export function projectLandmarks(pose: PoseData, fit: "contain" | "cover"): Land
   );
   const widthRatio = width * scale / guideFrame.width;
   const heightRatio = height * scale / guideFrame.height;
-  return pose.landmarks.map(point => ({
+  return pose.landmarks.map(point => point && {
     ...point,
     x: (point.x - 0.5) * widthRatio + 0.5,
     y: (point.y - 0.5) * heightRatio + 0.5,
-  }));
+  });
 }
 
 export function subjectComposition(landmarks: readonly Landmark[]): CompositionData | undefined {

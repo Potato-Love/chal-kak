@@ -8,14 +8,14 @@ import type { ReferenceSelection } from "../../../types/reference";
 import { canCapture, capturePhoto } from "../../capture/capture-controller";
 import { isPoseStable } from "../../capture/auto-shoot";
 import { CameraGuide } from "./camera-guide";
-import { attachCameraPreview } from "../camera-controller";
+import { openCameraPreview, type ActiveCamera, type CameraRequest } from "../camera-controller";
 
 function cameraMessage(error: unknown) {
   if (error instanceof DOMException) {
     if (error.name === "NotAllowedError" || error.name === "SecurityError") {
       return "카메라 접근이 차단되었습니다. 브라우저 설정에서 권한을 허용한 뒤 다시 시도해 주세요.";
     }
-    if (error.name === "NotFoundError") return "사용할 수 있는 카메라를 찾지 못했습니다.";
+    if (error.name === "NotFoundError" || error.name === "OverconstrainedError") return "사용할 수 있는 카메라를 찾지 못했습니다.";
     if (error.name === "NotReadableError") return "카메라를 사용할 수 없습니다. 다른 앱이 카메라를 사용 중인지 확인해 주세요.";
   }
   return "카메라를 열지 못했습니다. 다시 시도해 주세요.";
@@ -33,17 +33,27 @@ export function CameraPreview({ selection, onCapture }: {
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [status, setStatus] = useState<{ kind: "requesting" | "ready" } | { kind: "error"; message: string }>({ kind: "requesting" });
+  const [cameraRequest, setCameraRequest] = useState<CameraRequest>({ facing: "environment" });
+  const [status, setStatus] = useState<
+    { kind: "requesting" } | { kind: "ready"; camera: ActiveCamera; restored: boolean } | { kind: "error"; message: string }
+  >({ kind: "requesting" });
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const controller = new AbortController();
+    let track: MediaStreamTrack | undefined;
     const stop = () => {
       controller.abort();
       pendingCapture.current?.controller.abort();
       pendingCapture.current = null;
+    };
+    const onTrackEnded = () => {
+      stop();
+      autoRequested.current = false;
+      setAutoEnabled(false);
+      setCapturing(false);
+      setStatus({ kind: "error", message: "카메라 연결이 끊겼습니다. 다시 시도해 주세요." });
     };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
@@ -72,13 +82,21 @@ export function CameraPreview({ selection, onCapture }: {
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("popstate", onHistory);
     document.addEventListener("visibilitychange", onVisibility);
-    void Promise.resolve().then(() => attachCameraPreview(video, controller.signal, () => {
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
       if (!navigator.mediaDevices?.getUserMedia) {
-        return Promise.reject(new DOMException("Camera unavailable", "NotSupportedError"));
+        throw new DOMException("Camera unavailable", "NotSupportedError");
       }
-      return navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" } } });
-    })).then(() => {
-      if (!controller.signal.aborted) setStatus({ kind: "ready" });
+      return openCameraPreview(video, controller.signal, navigator.mediaDevices, cameraRequest);
+    }).then(opened => {
+      if (!opened || controller.signal.aborted) return;
+      track = opened.stream.getVideoTracks()[0];
+      track?.addEventListener("ended", onTrackEnded);
+      if (track?.readyState === "ended") {
+        onTrackEnded();
+        return;
+      }
+      setStatus({ kind: "ready", camera: opened.camera, restored: opened.restored });
     }).catch(error => {
       if (!controller.signal.aborted) {
         setStatus({
@@ -94,13 +112,26 @@ export function CameraPreview({ selection, onCapture }: {
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("popstate", onHistory);
       document.removeEventListener("visibilitychange", onVisibility);
+      track?.removeEventListener("ended", onTrackEnded);
       stop();
     };
-  }, [attempt]);
+  }, [cameraRequest]);
 
   function requestAuto(enabled: boolean) {
     autoRequested.current = enabled;
     setAutoEnabled(enabled);
+  }
+
+  function switchCamera() {
+    if (status.kind !== "ready" || pendingCapture.current) return;
+    const facing = status.camera.facing ?? (status.restored ? cameraRequest.previous?.facing : undefined) ?? cameraRequest.facing;
+    requestAuto(false);
+    setCaptureError(false);
+    setStatus({ kind: "requesting" });
+    setCameraRequest({
+      facing: facing === "user" ? "environment" : "user",
+      previous: { ...status.camera, facing },
+    });
   }
 
   async function takePhoto(capturedAtMs: number, autoPose?: PoseData) {
@@ -167,6 +198,9 @@ export function CameraPreview({ selection, onCapture }: {
       </div>
       {status.kind === "ready" && (
         <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={capturing} onClick={switchCamera} className="rounded border px-3 py-2">
+            전·후면 전환
+          </button>
           <button type="button" aria-pressed={mirror} disabled={capturing} onClick={() => setMirror(value => !value)} className="rounded border px-3 py-2">
             미리보기 좌우 반전
           </button>
@@ -184,21 +218,35 @@ export function CameraPreview({ selection, onCapture }: {
           </button>
         </div>
       )}
+      {status.kind === "ready" && status.restored && (
+        <p role="status">반대 방향 카메라를 열 수 없어 이전 카메라로 돌아왔습니다.</p>
+      )}
+      {status.kind === "ready" && status.camera.facing && (
+        <p className="text-sm">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>
+      )}
       {status.kind === "ready" && autoEnabled && !capturing && (
         <p className="text-sm">전신을 화면 안에 두고 자세를 잠시 유지해 주세요.</p>
       )}
       {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}
       {captureError && <p role="alert">사진을 만들지 못했습니다. 다시 촬영해 주세요.</p>}
-      {status.kind === "requesting" && <p role="status">카메라 접근을 요청하고 있습니다.</p>}
+      {status.kind === "requesting" && <p role="status">{cameraRequest.previous ? "카메라를 전환하고 있습니다." : "카메라 접근을 요청하고 있습니다."}</p>}
       {status.kind === "error" && (
         <>
           <p role="alert">{status.message}</p>
           <button type="button" className="self-start rounded border px-3 py-2" onClick={() => {
             setStatus({ kind: "requesting" });
-            setAttempt(value => value + 1);
+            setCameraRequest(request => ({ ...request }));
           }}>
             다시 시도
           </button>
+          {cameraRequest.previous && (
+            <button type="button" className="self-start underline" onClick={() => {
+              setStatus({ kind: "requesting" });
+              setCameraRequest({ facing: cameraRequest.previous?.facing ?? "environment" });
+            }}>
+              이전 방향 카메라 사용
+            </button>
+          )}
         </>
       )}
       <Link href="/" replace onNavigate={() => {

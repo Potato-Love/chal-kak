@@ -1,4 +1,5 @@
 import type { MatchSnapshot } from "../../types/capture";
+import type { MatchStatus } from "../../types/matching";
 import { matchPolicy } from "../matching/match-policy";
 
 const poseParts: Readonly<Record<string, string>> = {
@@ -55,9 +56,26 @@ export function diagnoseCapture(snapshot: MatchSnapshot) {
   const pose = poseDiagnosis(snapshot.pose);
   const composition = snapshot.mode === "full-composition" ? compositionDiagnosis(snapshot.composition) : undefined;
   const errors = [pose.error, composition?.error].filter(error => error !== undefined);
+  const diagnostics = snapshot.diagnostics;
+  const directionLabel = (status: MatchStatus) => status === "matched" ? "비슷함" :
+    status === "not-matched" ? "차이 있음" : "분석 불가";
   return {
     pose: pose.label,
     composition: composition?.label,
-    tip: worst(errors)?.tip,
+    tip: worst(errors)?.tip ?? (diagnostics?.torso === "not-matched" ? "몸통 방향을 레퍼런스에 맞춰 보세요." :
+      diagnostics?.head === "not-matched" ? "고개 방향을 레퍼런스에 맞춰 보세요." :
+      diagnostics?.eyes === "closed" ? "눈 상태를 확인한 뒤 다시 찍어 보세요." :
+      diagnostics?.sharpness === "soft" ? "카메라를 고정하고 초점을 맞춘 뒤 다시 찍어 보세요." : undefined),
+    ...(diagnostics && {
+      details: [
+        { label: "몸통 방향", result: directionLabel(diagnostics.torso) },
+        { label: "고개 방향", result: directionLabel(diagnostics.head) },
+        { label: "팔다리의 3D 방향", result: directionLabel(diagnostics.bodyLocal3D) },
+        { label: "눈 상태", result: diagnostics.eyes === "open" ? "눈을 뜬 것으로 보임" :
+          diagnostics.eyes === "closed" ? "눈 감김 가능성" : "분석 불가" },
+        { label: "선명도", result: diagnostics.sharpness === "clear" ? "선명함" :
+          diagnostics.sharpness === "soft" ? "선명도 낮음" : "분석 불가" },
+      ],
+    }),
   };
 }

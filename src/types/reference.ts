@@ -14,3 +14,11 @@ export interface ReferenceSelection {
   readonly mode: CaptureMode;
   readonly selectedAtMs: number;
 }
+
+export interface LocalReference {
+  readonly id: string;
+  readonly label: string;
+  readonly createdAt: number;
+  readonly image: Blob;
+  readonly analysis: ReferenceData;
+}

@@ -18,6 +18,7 @@ export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | 
   // In pose mode the target follows the subject's position and scale in the preview.
   const points = mode === "pose" && currentBounds && targetBounds
     ? targetPoints.map(point => {
+        if (!point) return point;
         const scale = currentBounds.height / targetBounds.height;
         return {
           ...point,
