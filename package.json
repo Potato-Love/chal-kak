@@ -10,6 +10,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "1.0.1",
+    "@supabase/supabase-js": "^2.119.2",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"
@@ -29,5 +31,8 @@
     "vitest": {
       "vite": "^6.4.0"
     }
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

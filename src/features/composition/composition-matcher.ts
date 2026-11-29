@@ -1,3 +1,66 @@
-// 인물의 화면 위치·크기·프레이밍 비교 구현 위치입니다.
-// 현재는 디렉터리 구조만 준비하며 기능은 아직 구현하지 않습니다.
-export {};
+import type { CompositionData, Landmark, PoseData } from "../../types/pose";
+import type { CompositionMatchResult, MatchAssessment } from "../../types/matching";
+import { matchPolicy, usableBodyJoint, usableLandmark } from "../matching/match-policy";
+
+export const guideFrame = { width: 300, height: 400 } as const;
+const bodyJoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28] as const;
+
+export function projectLandmarks(pose: PoseData, fit: "contain" | "cover"): Landmark[] {
+  const { width, height } = pose.frame;
+  const scale = (fit === "contain" ? Math.min : Math.max)(
+    guideFrame.width / width, guideFrame.height / height,
+  );
+  const widthRatio = width * scale / guideFrame.width;
+  const heightRatio = height * scale / guideFrame.height;
+  return pose.landmarks.map(point => ({
+    ...point,
+    x: (point.x - 0.5) * widthRatio + 0.5,
+    y: (point.y - 0.5) * heightRatio + 0.5,
+  }));
+}
+
+export function subjectComposition(landmarks: readonly Landmark[]): CompositionData | undefined {
+  if (!bodyJoints.every(index => {
+    const point = landmarks[index];
+    return usableBodyJoint(landmarks, index) && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1;
+  })) return;
+
+  const visible = landmarks.filter(point => usableLandmark(point, 0.25));
+  const left = Math.max(0, Math.min(...visible.map(point => point.x)));
+  const right = Math.min(1, Math.max(...visible.map(point => point.x)));
+  const top = Math.max(0, Math.min(...visible.map(point => point.y)));
+  const bottom = Math.min(1, Math.max(...visible.map(point => point.y)));
+  if (right <= left || bottom <= top) return;
+  return {
+    centerX: (left + right) / 2, centerY: (top + bottom) / 2,
+    width: right - left, height: bottom - top,
+    bounds: { left, right, top, bottom },
+    margins: { left, right: 1 - right, top, bottom: 1 - bottom },
+  };
+}
+
+export function matchComposition(
+  target?: CompositionData,
+  current?: CompositionData,
+): MatchAssessment<CompositionMatchResult> {
+  if (!target || !current) return { status: "unavailable" };
+
+  const edgeErrors = {
+    left: Math.abs(current.bounds.left - target.bounds.left),
+    right: Math.abs(current.bounds.right - target.bounds.right),
+    top: Math.abs(current.bounds.top - target.bounds.top),
+    bottom: Math.abs(current.bounds.bottom - target.bounds.bottom),
+  };
+  const matched = edgeErrors.left <= matchPolicy.compositionX &&
+    edgeErrors.right <= matchPolicy.compositionX &&
+    edgeErrors.top <= matchPolicy.compositionY &&
+    edgeErrors.bottom <= matchPolicy.compositionY;
+  return {
+    status: "available",
+    result: {
+      matched, edgeErrors,
+      positionError: Math.hypot(current.centerX - target.centerX, current.centerY - target.centerY),
+      sizeError: Math.max(Math.abs(current.width - target.width), Math.abs(current.height - target.height)),
+    },
+  };
+}

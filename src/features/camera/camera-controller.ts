@@ -1,3 +1,32 @@
-// 카메라 권한·스트림·전후면 전환 및 정리 구현 위치입니다.
-// 현재는 디렉터리 구조만 준비하며 기능은 아직 구현하지 않습니다.
-export {};
+function stopStream(stream: MediaStream) {
+  for (const track of stream.getTracks()) track.stop();
+}
+
+export async function attachCameraPreview(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+  requestStream: () => Promise<MediaStream>,
+): Promise<void> {
+  if (signal.aborted) return;
+
+  const stream = await requestStream();
+  if (signal.aborted) {
+    stopStream(stream);
+    return;
+  }
+
+  const release = () => {
+    stopStream(stream);
+    if (video.srcObject === stream) video.srcObject = null;
+  };
+  signal.addEventListener("abort", release, { once: true });
+  try {
+    video.srcObject = stream;
+    await video.play();
+  } catch (error) {
+    signal.removeEventListener("abort", release);
+    if (signal.aborted) return;
+    release();
+    throw error;
+  }
+}

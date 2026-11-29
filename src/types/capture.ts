@@ -16,6 +16,7 @@ export interface MatchSnapshot {
   readonly pose: MatchAssessment<{
     readonly matched: PoseMatchResult["matched"];
     readonly jointErrors: Readonly<PoseMatchResult["jointErrors"]>;
+    readonly segmentErrors?: PoseMatchResult["segmentErrors"];
   }>;
   readonly composition?: MatchAssessment<Readonly<CompositionMatchResult>>;
   readonly orientation?: MatchStatus;

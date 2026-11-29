@@ -1,3 +1,44 @@
-// 촬영 모드별 허용 오차와 최종 일치 판정 정책 구현 위치입니다.
-// 현재는 디렉터리 구조만 준비하며 기능은 아직 구현하지 않습니다.
-export {};
+import type { CaptureMode } from "../../types/capture";
+import type { MatchAssessment, MatchStatus } from "../../types/matching";
+import type { Landmark } from "../../types/pose";
+
+// 2D tolerances ported from the prototype. Composition uses ratios in the guide frame.
+export const matchPolicy = {
+  jointDegrees: 10,
+  hipDegrees: 11,
+  segmentDegrees: 10,
+  compositionX: 0.045,
+  compositionY: 0.04,
+  poseNearMatchMultiplier: 1.60,
+  compositionNearMatchMultiplier: 1.65,
+};
+
+export const bodyJointVisibility = {
+  11: 0.45, 12: 0.45, 23: 0.45, 24: 0.45,
+  13: 0.35, 14: 0.35, 25: 0.35, 26: 0.35,
+  15: 0.30, 16: 0.30, 27: 0.30, 28: 0.30,
+} as const;
+
+export function usableBodyJoint(landmarks: readonly Landmark[], index: keyof typeof bodyJointVisibility) {
+  return usableLandmark(landmarks[index], bodyJointVisibility[index]);
+}
+
+export function usableLandmark(point: Landmark | undefined, minVisibility = 0.35): point is Landmark {
+  return !!point && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+    (point.visibility ?? 1) >= minVisibility && (point.presence ?? 1) >= 0.45;
+}
+
+export function assessmentStatus(assessment?: MatchAssessment<{ matched: boolean }>): MatchStatus {
+  if (assessment?.status !== "available") return "unavailable";
+  return assessment.result.matched ? "matched" : "not-matched";
+}
+
+export function requiredMatchStatus(
+  mode: CaptureMode,
+  pose: MatchStatus,
+  composition: MatchStatus,
+): MatchStatus {
+  if (mode === "pose") return pose;
+  if (pose === "unavailable" || composition === "unavailable") return "unavailable";
+  return pose === "matched" && composition === "matched" ? "matched" : "not-matched";
+}

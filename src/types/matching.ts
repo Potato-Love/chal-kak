@@ -3,12 +3,14 @@
 export interface PoseMatchResult {
   matched: boolean;
   jointErrors: Record<string, number>;
+  segmentErrors?: Readonly<Record<string, number>>;
 }
 
 export interface CompositionMatchResult {
   matched: boolean;
   positionError: number;
   sizeError: number;
+  edgeErrors?: Readonly<Record<"left" | "right" | "top" | "bottom", number>>;
 }
 
 export interface MatchResult {
