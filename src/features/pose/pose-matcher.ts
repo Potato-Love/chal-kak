@@ -1,6 +1,6 @@
 import type { MatchAssessment, PoseMatchResult } from "../../types/matching";
 import type { PoseData } from "../../types/pose";
-import { matchPolicy, usableBodyJoint, type bodyJointVisibility } from "../matching/match-policy";
+import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility } from "../matching/match-policy";
 
 const joints = [
   ["leftElbow", 11, 13, 15], ["rightElbow", 12, 14, 16],
@@ -46,7 +46,7 @@ export function matchPose(reference: PoseData, current: PoseData): MatchAssessme
     const actual = jointAngle(current, a, b, c);
     if (target === null || actual === null) return { status: "unavailable" };
     jointErrors[name] = Math.abs(actual - target);
-    const tolerance = name.endsWith("Hip") ? matchPolicy.hipDegrees : matchPolicy.jointDegrees;
+    const tolerance = jointAngleTolerance(name);
     if (jointErrors[name] > tolerance) matched = false;
   }
 

@@ -6,11 +6,12 @@ import type { MatchStatus } from "../../../types/matching";
 import type { PoseData } from "../../../types/pose";
 import { guideFrame } from "../../composition/composition-matcher";
 import { evaluateLiveMatch } from "../../guidance/live-match";
-import { getAnalysisFeedback } from "../../guidance/analysis-feedback";
+import { buildGuidanceCandidates } from "../../guidance/guidance-engine";
 import { usableLandmark } from "../../matching/match-policy";
 import { compareOrientation } from "../../orientation/orientation-analyzer";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
+import { useGuidanceCue } from "../use-guidance-cue";
 
 const connections = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
@@ -45,25 +46,30 @@ function CameraGuideAttempt({
   videoRef, selection, mirror, analysisRef, autoEnabled, onAutoCapture, onRetry,
 }: GuideProps & { onRetry: () => void }) {
   const { mode, reference } = selection;
+  const compositionMode = mode === "full-composition";
   const { countdown, observe } = useAutoShoot(autoEnabled, onAutoCapture);
-  const { result: live, analyze } = useLivePose(videoRef, (pose, sampledAt) => {
-    if (!autoEnabled) return;
-    const match = pose && evaluateLiveMatch(reference, pose, mode);
+  const guidance = useGuidanceCue(countdown !== null, mirror);
+  const { result: live, analyze } = useLivePose(videoRef, sample => {
+    if (!sample) {
+      guidance.reset();
+      observe(undefined, performance.now());
+      return;
+    }
+    const { pose, sampledAt } = sample;
+    const match = evaluateLiveMatch(reference, pose, mode);
     // Full-body visibility is required, even when composition itself is optional.
-    observe(match?.status === "matched" && match.currentBounds ? pose : undefined, sampledAt);
+    observe(match.status === "matched" && match.currentBounds ? pose : undefined, sampledAt);
+    if (countdown !== null) return;
+    guidance.sample(buildGuidanceCandidates({
+      pose, match, mode, mirror, requireFraming: compositionMode || autoEnabled,
+      orientation: compareOrientation(reference.pose, pose),
+    }), sampledAt);
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
   const current = live.phase === "tracking" ? live.pose : undefined;
   const match = evaluateLiveMatch(reference, current, mode);
   const { width, height } = guideFrame;
   const { points, targetBounds } = match;
-  const compositionMode = mode === "full-composition";
-  const feedback = live.phase === "tracking"
-    ? getAnalysisFeedback(current, match, compositionMode || autoEnabled)
-    : undefined;
-  const direction = compareOrientation(reference.pose, current);
-  const directionFeedback = direction.torso === "not-matched" ? "몸통 방향을 레퍼런스에 맞춰 보세요." :
-    direction.head === "not-matched" ? "고개 방향을 레퍼런스에 맞춰 보세요." : undefined;
   const color = match.status === "matched" ? "#4ade80" : "#fbbf24";
 
   return (
@@ -123,7 +129,7 @@ function CameraGuideAttempt({
           <>
             <span>자세 · {labels[match.pose]}</span>
             {compositionMode && <span>구도 · {labels[match.composition]}</span>}
-            {(feedback ?? directionFeedback) && <span className="basis-full">{feedback ?? directionFeedback}</span>}
+            {guidance.cue && <span data-testid="guidance-cue" className="basis-full">{guidance.cue.text}</span>}
           </>
         )}
       </div>

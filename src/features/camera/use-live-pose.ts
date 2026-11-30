@@ -11,7 +11,7 @@ type LivePose =
 
 export function useLivePose(
   videoRef: RefObject<HTMLVideoElement | null>,
-  onSample: (pose: PoseData | undefined, sampledAt: number) => void,
+  onSample: (sample: { pose?: PoseData; sampledAt: number } | null) => void,
 ) {
   const [result, setResult] = useState<LivePose>({ phase: "loading" });
   const analyze = useRef<(frame: HTMLCanvasElement) => PoseData | undefined>(null);
@@ -44,7 +44,7 @@ export function useLivePose(
         detector.close();
         detector = undefined;
         setResult({ phase: "error" });
-        reportSample(undefined, now);
+        reportSample(null);
       }
     }
 
@@ -62,7 +62,7 @@ export function useLivePose(
         const pose = detect(video, video.videoWidth, video.videoHeight, now);
         if (!detector) return;
         setResult({ phase: "tracking", pose });
-        reportSample(pose, now);
+        reportSample({ pose, sampledAt: now });
       }
       animation = requestAnimationFrame(tick);
     }
@@ -80,7 +80,7 @@ export function useLivePose(
 
     function clearPose() {
       if (detector) setResult({ phase: "tracking" });
-      reportSample(undefined, performance.now());
+      reportSample(null);
     }
 
     document.addEventListener("visibilitychange", onVisibilityChange);

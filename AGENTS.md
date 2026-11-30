@@ -116,3 +116,47 @@ The reference implementation is [`feature/jiyun-web-prototype/web`](https://gith
 - Ask for clarification only when an essential product decision cannot be inferred from the current task or canonical docs.
 - Keep code and documentation concise, consistent, and reviewable; do not add unrelated features, infrastructure, or speculative abstractions.
 - Never represent a proposed implementation, unexecuted test, or unwritten PR as completed work.
+
+## Multi-Agent Development Workflow
+
+The main agent coordinates implementation, architectural decisions, shared interfaces, and integration.
+
+The project defines three specialized subagents in `.codex/agents/`:
+
+| Agent | Responsibility |
+|---|---|
+| `requirements_auditor` | Requirements traceability and architectural conformance |
+| `ui_developer` | Figma-based UI/UX implementation |
+| `qa_reviewer` | Correctness, security, stability, testing, and regression review |
+
+### Delegation Rules
+
+- Delegate substantial requirements analysis to `requirements_auditor`.
+- Delegate UI implementation to `ui_developer` when the relevant design and interfaces are available.
+- Delegate independent code review and testing to `qa_reviewer` after substantial implementation changes.
+- Run independent requirements and QA reviews in parallel when appropriate.
+- Do not delegate trivial tasks unnecessarily.
+- Do not allow multiple agents to edit the same files concurrently.
+- Define task scope, allowed files, expected deliverables, and acceptance criteria before delegation.
+- Wait for relevant subagents to finish before finalizing the task.
+
+### Authority and Responsibilities
+
+- The main agent owns core business logic, algorithms, shared contracts, and integration.
+- The UI agent must preserve existing behavior and agreed interfaces.
+- Requirements and QA agents must not modify application source code.
+- QA agents may add tests only when explicitly authorized.
+- No agent may change official requirements merely to match existing implementation.
+- Requirements and architectural changes require human approval.
+
+### Completion Criteria
+
+Before completing a substantial feature:
+
+1. Implementation is complete within the agreed scope.
+2. Applicable requirements have been reviewed.
+3. Relevant tests and static checks have been executed.
+4. Review findings have been addressed or explicitly documented.
+5. Remaining limitations and unverified behavior have been reported.
+
+The human developer retains final approval authority for commits, merges, and deployment.

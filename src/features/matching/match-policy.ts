@@ -17,6 +17,10 @@ export const matchPolicy = {
   compositionNearMatchMultiplier: 1.65,
 };
 
+export function jointAngleTolerance(part: string) {
+  return part.endsWith("Hip") ? matchPolicy.hipDegrees : matchPolicy.jointDegrees;
+}
+
 export const bodyJointVisibility = {
   11: 0.45, 12: 0.45, 23: 0.45, 24: 0.45,
   13: 0.35, 14: 0.35, 25: 0.35, 26: 0.35,
