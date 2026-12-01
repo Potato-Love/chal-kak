@@ -5,6 +5,8 @@
 > 이 문서는 **실제 코드에서 확인한 동작**과 **최종 시스템으로의 이식 판단**을 분리한다. 제품 요구사항의 기준은 [`PROJECT.md`](PROJECT.md)다.
 > **중요**: 확인 커밋의 프로토타입은 Camera-first이지만, 최종 찰칵 UX는 **Reference-first**로 변경되었다. 아래의 Camera-first 항목은 **프로토타입의 사실 기록**이며 최종 구현 지침이 아니다.
 
+> **2026-12-02 목표 설계 추가 변경**: 정식 앱 Library는 공개 레퍼런스·저장된 레퍼런스·내 사진의 세 탭으로 구성한다. 촬영 성공 이력, 회원 등록 자동 저장, 공개·철회 및 재사용은 신규 서비스 요구사항이며, 기존 URL 토큰 공유는 폐지한다. 아래 프로토타입 동작 기록은 변경하지 않는다. 저장·공개 세부 설계는 [`PROJECT.md`](PROJECT.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DATABASE.md`](DATABASE.md)를 따른다.
+
 ## 1. 프로토타입에서 확인한 기능
 
 | 분야 | 코드에서 확인된 동작 | 파일 |
@@ -85,7 +87,7 @@
 - 포즈/구도/얼굴 및 촬영 설정의 일부 토글은 `aria-pressed`·CSS 상태만 바꾼다. **실제 엔진 활성/비활성 및 자동 촬영 정책 연결을 별도로 검증·구현**해야 한다. 반면 음성 토글은 `voiceUiEnabled`에 연결되어 있다.
 - HTML에는 Pose/Composition 도구가 동시에 활성 상태로 표시되지만, 제품 요구사항의 `pose` / `full-composition` 모드 정책과 완전히 동일하다고 가정할 수 없다. 모드별 필수 판정 기준을 코드 계약으로 정한다.
 - 프로토타입은 새 세션에서 Camera를 열되 Reference 미리보기 인덱스만 기억한다. **최종 UX는 Camera 자체를 자동 실행하지 않고 Library에서 명시적 선택을 요구한다.**
-- 프로토타입의 사용자 Reference는 브라우저 IndexedDB에 있고, 촬영 후 저장은 JPEG 다운로드다. **계정 기반 클라우드 저장과 공유는 별도의 최종 시스템 모듈**이 담당한다.
+- 프로토타입의 사용자 Reference는 브라우저 IndexedDB에 있고, 촬영 후 저장은 JPEG 다운로드다. **계정 기반 클라우드 저장과 공개 카탈로그·저장/이용 관계는 별도의 최종 시스템 모듈**이 담당한다. 기존 URL 토큰 공유는 개정 목표에서 제외한다.
 - 얼굴 모델은 선택적으로 로드하며, 실제 추론 코드에서는 Pose 반복 검출과 별도의 주기로 실행한다. 이 구조의 모바일 성능을 측정한다.
 - 프로토타입의 `app.js`는 수천 줄의 조립·판정·출력 코드가 혼재한다. 정식 프로젝트에서는 사용자 흐름과 데이터 계약을 보존하되 모듈 책임을 재구성한다.
 - `validation_v5_2.js`에는 회귀 시나리오 **39개**가 정의되어 있다. 이 문서는 실행 성공률을 주장하지 않는다.
@@ -96,7 +98,7 @@
 2. **순수 알고리즘**: Reference Validator → MatchPolicy → Pose/Composition → 3D/Orientation → Guidance Engine → One Cue → Post-Capture Diagnosis를 테스트와 함께 옮긴다.
 3. **브라우저 어댑터**: MediaPipe, CameraStream, Canvas, SpeechSynthesis, IndexedDB를 React UI와 분리해 연결한다.
 4. **상태 통합**: Reference-first Library → 명시적 선택·검증 → Camera → Review의 라우트 가드를 구성하고 중복 촬영·잔여 음성·추론 재실행을 방지한다.
-5. **저장 통합**: 기기 다운로드와 인증된 사진첩/Reference 저장·공유를 서로 분리해 구현한다.
+5. **저장 통합**: 기기 다운로드와 인증된 사진첩/Reference 저장, 명시적 공개·철회, 저장/이용 관계를 분리한다. 프로토타입의 분석·촬영 알고리즘을 변경할 이유로 삼지 않는다.
 6. **모바일 E2E**: iOS Safari/Android Chrome에서 카메라·권한·음성·Auto Shoot·Background/Resume·전/후면 전환·발열을 검증한다.
 
 주요 회귀 시나리오: **초기 Library에서 카메라 권한 요청 없음, 검증 성공 후 Camera 자동 전환, 검증 실패 시 Library 유지, 직접 `/camera` 접근 방어, Review 재촬영/저장 후 이동**, 인물 미검출, 낮은 Landmark 신뢰도, 미러 전환, 구도 불일치, 움직임 중 자동 촬영 취소, 카운트다운 중 Library 이동, Review 진입 시 음성 종료, 비활성 탭 복귀, 잘못된 커스텀 Reference 차단, 사진첩 접근 제어.

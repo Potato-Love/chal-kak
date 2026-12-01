@@ -13,6 +13,8 @@ export interface MatchSnapshot {
   readonly mode: CaptureMode;
   /** Unix epoch milliseconds. */
   readonly capturedAtMs: number;
+  /** Whether the saved JPEG is horizontally reflected. */
+  readonly mirrored?: boolean;
   readonly status: MatchStatus;
   readonly pose: MatchAssessment<{
     readonly matched: PoseMatchResult["matched"];

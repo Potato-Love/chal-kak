@@ -100,7 +100,7 @@ export function ReferenceLibrary() {
             <button
               type="button"
               disabled={pending !== undefined}
-              onClick={() => { void select(entry.id, () => analyzeReference(entry), Date.now(), "device"); }}
+              onClick={() => { void select(entry.id, signal => analyzeReference(entry, signal), Date.now(), "device"); }}
               className="w-full overflow-hidden rounded-lg border border-current focus-visible:outline-2 disabled:cursor-wait"
             >
               <span className="block aspect-[3/4]">

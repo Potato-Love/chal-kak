@@ -49,20 +49,19 @@ function CameraGuideAttempt({
   const compositionMode = mode === "full-composition";
   const { countdown, observe } = useAutoShoot(autoEnabled, onAutoCapture);
   const guidance = useGuidanceCue(countdown !== null, mirror);
-  const { result: live, analyze } = useLivePose(videoRef, sample => {
+  const { result: live, analyze } = useLivePose(videoRef, !!reference.faceDirection, sample => {
     if (!sample) {
       guidance.reset();
       observe(undefined, performance.now());
       return;
     }
-    const { pose, sampledAt } = sample;
+    const { pose, face, sampledAt } = sample;
     const match = evaluateLiveMatch(reference, pose, mode);
-    // Full-body visibility is required, even when composition itself is optional.
-    observe(match.status === "matched" && match.currentBounds ? pose : undefined, sampledAt);
+    observe(match.autoShootMatch ? pose : undefined, sampledAt);
     if (countdown !== null) return;
     guidance.sample(buildGuidanceCandidates({
       pose, match, mode, mirror, requireFraming: compositionMode || autoEnabled,
-      orientation: compareOrientation(reference.pose, pose),
+      orientation: compareOrientation(reference.pose, pose, { reference: reference.faceDirection, current: face }),
     }), sampledAt);
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
@@ -119,6 +118,7 @@ function CameraGuideAttempt({
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-sm" style={{ position: "absolute", inset: "auto 0 0", background: "rgba(0,0,0,.72)", color: "white" }}>
         {live.phase === "loading" && <span role="status">포즈 분석을 준비하고 있습니다.</span>}
+        {live.phase === "waiting-frame" && <span role="status">새 카메라 영상을 기다리고 있습니다.</span>}
         {live.phase === "error" && (
           <>
             <span role="alert">실시간 포즈 분석을 시작하지 못했습니다.</span>

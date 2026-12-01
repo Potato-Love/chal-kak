@@ -4,6 +4,14 @@ import { matchPolicy, usableBodyJoint, usableLandmark } from "../matching/match-
 
 export const guideFrame = { width: 300, height: 400 } as const;
 const bodyJoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28] as const;
+const headAndFeet = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 29, 30, 31, 32] as const;
+
+export function hasClippedHeadOrFeet(landmarks: readonly Landmark[]) {
+  return headAndFeet.some(index => {
+    const point = landmarks[index];
+    return usableLandmark(point, 0.5) && (point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1);
+  });
+}
 
 export function projectLandmarks(pose: PoseData, fit: "contain" | "cover"): Landmark[] {
   const { width, height } = pose.frame;

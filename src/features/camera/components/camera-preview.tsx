@@ -153,7 +153,7 @@ export function CameraPreview({ selection, onCapture }: {
         video, selection, mirror, signal: controller.signal, capturedAtMs,
         analyze: frame => analysisRef.current?.(frame),
         acceptFrame: autoPose ? (match, pose) =>
-          match.status === "matched" && !!match.currentBounds && !!pose && isPoseStable(autoPose, pose)
+          match.autoShootMatch && !!pose && isPoseStable(autoPose, pose)
           : undefined,
       });
       if (controller.signal.aborted) return;

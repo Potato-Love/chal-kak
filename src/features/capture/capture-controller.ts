@@ -1,7 +1,7 @@
 import type { CaptureResult, MatchSnapshot } from "../../types/capture";
 import type { PoseData } from "../../types/pose";
 import type { ReferenceSelection } from "../../types/reference";
-import { estimateCaptureEyes } from "../../lib/mediapipe/capture-face";
+import { estimateCaptureFace } from "../../lib/mediapipe/capture-face";
 import { guideFrame } from "../composition/composition-matcher";
 import { evaluateLiveMatch } from "../guidance/live-match";
 import { compareOrientation } from "../orientation/orientation-analyzer";
@@ -77,17 +77,18 @@ export async function capturePhoto({
     referenceId: reference.id,
     mode,
     capturedAtMs,
+    mirrored: mirror,
     status,
     pose: poseAssessment,
     composition: mode === "full-composition" ? compositionAssessment : undefined,
   });
   const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
-  const direction = compareOrientation(reference.pose, pose);
   const bodyLocal3D = pose ? compareBodyLocal3D(reference.pose, pose) : "unavailable";
-  const [photo, eyes] = await Promise.all([
+  const [photo, face] = await Promise.all([
     encodeJpeg(output),
-    estimateCaptureEyes(frame, pose, signal),
+    estimateCaptureFace(frame, pose, !!reference.faceDirection, signal),
   ]);
   if (signal.aborted) return;
-  return { photo, snapshot: { ...snapshot, diagnostics: { ...direction, bodyLocal3D, eyes, sharpness } } };
+  const direction = compareOrientation(reference.pose, pose, { reference: reference.faceDirection, current: face.direction });
+  return { photo, snapshot: { ...snapshot, diagnostics: { ...direction, bodyLocal3D, eyes: face.eyes, sharpness } } };
 }

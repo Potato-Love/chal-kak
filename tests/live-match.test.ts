@@ -70,6 +70,36 @@ describe("live 2D matching", () => {
     expect(evaluateLiveMatch(reference, offFrame, "pose").status).toBe("matched");
     expect(matchComposition(reference.composition, undefined)).toEqual({ status: "unavailable" });
   });
+
+  it.each([
+    { part: "head", index: 7, targetY: 0.02, croppedY: -0.01 },
+    { part: "toe", index: 31, targetY: 0.98, croppedY: 1.01 },
+  ])("blocks Auto Shoot when the $part falls outside the camera crop even with matching joints", ({ index, targetY, croppedY }) => {
+    const pose = sample();
+    const landmarks = [...pose.landmarks];
+    landmarks[index] = { x: 0.50, y: targetY, visibility: 0.9 };
+    const target = { ...pose, landmarks };
+    const reference: ReferenceData = {
+      id: "ref", analysisVersion: "test", pose: target, composition: subjectComposition(landmarks)!,
+    };
+    // The full sensor frame is taller than the preview. The extremity is still in the sensor frame.
+    const cameraLandmarks = landmarks.map((point, i) => point && ({
+      ...point, y: ((i === index ? croppedY : point.y) * 400 + 100) / 600,
+    }));
+    const current = { frame: { width: 300, height: 600 }, landmarks: cameraLandmarks };
+
+    const poseOnly = evaluateLiveMatch(reference, current, "pose");
+    expect(poseOnly).toMatchObject({ pose: "matched", status: "matched", autoShootMatch: false });
+    expect(evaluateLiveMatch(reference, current, "full-composition"))
+      .toMatchObject({ composition: "unavailable", status: "unavailable", autoShootMatch: false });
+    expect(getAnalysisFeedback(current, poseOnly, true)).toContain("머리나 발이 화면 밖에 있습니다.");
+    expect(getAnalysisFeedback(current, poseOnly, false)).toBeUndefined();
+
+    const unreliable = [...cameraLandmarks];
+    unreliable[index] = { ...unreliable[index], visibility: 0.2 };
+    expect(evaluateLiveMatch(reference, { ...current, landmarks: unreliable }, "pose").autoShootMatch).toBe(true);
+    expect(evaluateLiveMatch(reference, target, "full-composition").autoShootMatch).toBe(true);
+  });
 });
 
 describe("unavailable analysis feedback", () => {

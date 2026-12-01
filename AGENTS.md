@@ -10,6 +10,7 @@ Read the relevant sources before editing code:
 | --- | --- |
 | [`docs/PROJECT.md`](docs/PROJECT.md) | Product requirements, user experience, acceptance criteria |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System responsibilities, architecture, module boundaries, data flow |
+| [`docs/DATABASE.md`](docs/DATABASE.md) | Logical storage model, access control, migration and data lifecycle |
 | [`docs/PROTOTYPE_INTEGRATION.md`](docs/PROTOTYPE_INTEGRATION.md) | Verified prototype behavior and migration references; **not** the target UX |
 | [`README.md`](README.md) | Project overview, setup instructions, documented current status |
 | `package.json`, actual source files, and migrations | Commands, dependencies, interfaces, and implementation that **actually exist** |
@@ -28,12 +29,23 @@ If a document and code disagree, report the discrepancy; do not silently assume 
 
 Keep the Library → Camera → Review path consistent across routes, state, UI, and tests.
 
+### Reference Library and publication (mandatory)
+
+- The three primary tabs are Public References, Saved References, and My Photos (`공개 레퍼런스`, `저장된 레퍼런스`, `내 사진`). Public includes built-in and currently published user references. Saved includes imports, explicit bookmarks, and successfully used references. My Photos contains saved capture results only and reuses existing gallery functionality.
+- Imported images belong to Saved References. Authenticated imports are automatically saved to the account after validation; guest imports and guest bookmark/usage relations stay in IndexedDB. Member bookmark/usage relations are account-scoped. Do not silently upload existing guest data on login; migration of guest data requires an approved policy.
+- Record usage only after a successful manual or automatic capture result is accepted by the current capture session (ready → review), regardless of match grade or subsequent download/gallery save. Selection, failed/cancelled capture and stale/duplicate results do not count. Keep reducers pure and persistence outside matching algorithms.
+- Deduplicate by stable reference/asset identity within a tab. The same asset may appear in multiple tabs without unnecessary file copies. Separate ownership, publication state, bookmark and last-used relations. All sources go through common access checks, validation, analysis and capture contracts.
+- User-owned captured and imported images are private by default. Automatic account storage is not publication. Only an authenticated owner with the right to publish may explicitly publish a valid reference. Saving another user's reference grants no ownership or republishing right.
+- Revocation removes the reference from public and other users' saved/used lists and prevents new access. Preserve the owner's original and own relations; deletion also cleans up the owner's relations. Revalidate public references before new selection and on list refresh; a stale cache is not an access credential.
+- URL-token sharing is retired in the target design. Do not introduce or restore share-token flows; disable existing tokens during migration without auto-publishing any photos.
+- Pending decisions in PROJECT.md section 10 (guest migration, bookmark/history removal UX, usage retry, in-flight capture revocation, publication-rights UX) require human approval. Do not silently treat recommendations as requirements.
+
 ## 3. Technology and execution boundaries
 
 - Use **Next.js App Router, React, TypeScript, and Tailwind CSS** for the production web app.
 - Run live camera processing and MediaPipe Pose/Face Landmarker inference **on the device in the browser**. Camera frames should not be continuously sent to a server for analysis.
 - Use browser APIs (`navigator.mediaDevices`, `window`, `document`, Canvas, IndexedDB, SpeechSynthesis) only in client-side code and lifecycle-safe handlers; never call them during server rendering.
-- Use **Supabase Auth, PostgreSQL, and Storage** for account-based authentication, photos, references, and sharing. Next.js server-side functionality may support authorization and secure sharing. Do not introduce a separate Python inference server or unrelated backend architecture.
+- Use **Supabase Auth, PostgreSQL, and Storage** for account-based authentication, photos, references, publication, and bookmark/usage relations. Next.js server-side functionality may support authorization and public image delivery. Do not introduce a separate Python inference server or unrelated backend architecture.
 - Keep OpenCV.js optional; add it only when a specific requirement justifies the dependency.
 - Preserve the distinction between **logical HCI / PD / DM layers** and physical browser / Next.js server / Supabase execution locations.
 
@@ -42,7 +54,7 @@ Keep the Library → Camera → Review path consistent across routes, state, UI,
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Routes, page composition, server entry points; **not** matching algorithms |
-| `src/features/reference/` | Reference Library, selection, validation, analysis, reference domain behavior |
+| `src/features/reference/` | Reference Library, resolution, selection, validation, analysis, publication and bookmark/usage domain behavior |
 | `src/features/camera/` | Camera stream, camera switching, geometry, camera-specific UI |
 | `src/features/session/` | Shared reference selection and capture-result lifecycle, when introduced |
 | `src/features/pose/` | Pose normalization, 2D joint/segment comparison, optional body-local 3D helper |
@@ -51,7 +63,7 @@ Keep the Library → Camera → Review path consistent across routes, state, UI,
 | `src/features/orientation/` | Torso/head/face/eyes orientation with reliability checks |
 | `src/features/guidance/` | Guidance candidates, One Cue policy, voice and overlay adapters |
 | `src/features/capture/` | Manual/automatic capture, immutable snapshot, post-capture diagnosis |
-| `src/features/auth/`, `gallery/`, `sharing/` | Account, gallery, sharing domain behavior |
+| `src/features/auth/`, `gallery/` | Account, owned capture photo management and My Photos |
 | `src/components/` | Reusable, feature-independent UI components |
 | `src/lib/` | MediaPipe, Supabase, IndexedDB and other external technology adapters |
 | `src/types/` | Shared domain contracts and consistent units / coordinate definitions |
@@ -88,7 +100,9 @@ The reference implementation is [`feature/jiyun-web-prototype/web`](https://gith
 - Camera and face/pose analysis stay local by default. Do not upload live video or sensitive landmark data without an explicit, justified product requirement.
 - Store private user photos and personal references behind ownership checks, Supabase RLS, and suitable Storage policies.
 - Never expose service-role or other privileged Supabase secrets to the browser, `NEXT_PUBLIC_*` variables, logs, or commits.
-- Validate uploads and access permissions; treat share tokens as sensitive access credentials with appropriate expiry/revocation handling.
+- Validate uploads and access permissions. Do not make private Storage buckets public. Resolve a currently published reference against its immutable Storage object identity and verify access on every new image request; apply equivalent controls to thumbnails. Avoid durable public URLs or caches that bypass revocation.
+- Derive ownership from trusted authentication and Storage metadata; do not trust user-supplied owner IDs or object paths. Keep account-specific requests and results isolated across login/logout. A client-side rights confirmation is not proof of legal permission.
+- Preserve applied migrations and existing private images. Use new migrations for URL-token retirement and the new data model; do not expose legacy shared photos automatically. See DATABASE.md for the migration/authorization invariants.
 - Do not commit `.env` secrets, large generated caches, `node_modules`, or `.next` artifacts.
 
 ## 8. Development workflow and validation
@@ -107,7 +121,7 @@ The reference implementation is [`feature/jiyun-web-prototype/web`](https://gith
 
 5. Check `package.json` before invoking `npm test`, Vitest, or Playwright. The presence of a `tests/` directory does not mean a test runner is configured.
 6. For camera/voice/inference work, supplement automated tests with actual supported mobile-browser checks. Report what was tested and what was not.
-7. Update `docs/PROJECT.md`, `docs/ARCHITECTURE.md`, shared types, and related docs in the same PR when their contracts or design decisions change.
+7. Update `docs/PROJECT.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, shared types, and related docs in the same PR when their contracts or design decisions change.
 8. In the PR, summarize the behavior change, files touched, tests run/results, known limitations, and related Issue.
 
 ## 9. Communication rules

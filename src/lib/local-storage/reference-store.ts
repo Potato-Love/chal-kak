@@ -1,4 +1,4 @@
-import type { LocalReference } from "../../types/reference";
+import type { LocalReference, ReferenceData } from "../../types/reference";
 
 const storeName = "references";
 
@@ -33,6 +33,19 @@ export async function listLocalReferences(): Promise<LocalReference[]> {
 
 export function putLocalReference(reference: LocalReference) {
   return transaction("readwrite", store => store.put(reference));
+}
+
+export async function updateLocalReferenceAnalysis(id: string, analysis: ReferenceData) {
+  const existing = await transaction("readwrite", store => {
+    const request: IDBRequest<LocalReference | undefined> = store.get(id);
+    request.onsuccess = () => {
+      const record = request.result;
+      // Read and update in one transaction so another tab's deletion is never undone.
+      if (record) store.put({ ...record, analysis });
+    };
+    return request;
+  });
+  return !!existing;
 }
 
 export function deleteLocalReference(id: string) {

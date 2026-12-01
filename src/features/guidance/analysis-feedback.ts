@@ -24,7 +24,7 @@ export function getAnalysisFeedback(
   requireFraming: boolean,
 ) {
   if (!current) return "인물을 찾지 못했습니다. 카메라에 전신이 보이게 서 주세요.";
-  const missingFraming = requireFraming && !match.currentBounds;
+  const missingFraming = requireFraming && (!match.currentBounds || match.clippedHeadOrFeet);
   if (match.pose !== "unavailable" && !missingFraming) {
     if (requireFraming && !match.targetBounds) return "레퍼런스의 구도를 읽기 어렵습니다. 다른 레퍼런스를 선택해 주세요.";
     return;
@@ -38,6 +38,9 @@ export function getAnalysisFeedback(
   });
   if (clipped.length) {
     return `${describeJoints(clipped)} 부위가 화면 밖에 있습니다. 조금 물러나 전신을 화면에 넣어 주세요.`;
+  }
+  if (requireFraming && match.clippedHeadOrFeet) {
+    return "머리나 발이 화면 밖에 있습니다. 머리부터 발끝까지 화면에 넣어 주세요.";
   }
 
   const missing = joints.filter(index => !usableBodyJoint(current.landmarks, index));

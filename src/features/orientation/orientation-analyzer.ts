@@ -1,8 +1,9 @@
-import type { PoseData } from "../../types/pose";
+import type { FaceDirection, PoseData } from "../../types/pose";
 import type { DirectionAssessment } from "../../types/capture-diagnostics";
 import type { MatchStatus } from "../../types/matching";
 import { worldJoint } from "../pose/body-local-3d-comparator";
 import { matchPolicy, usableLandmark } from "../matching/match-policy";
+import { faceDirectionsMatch } from "./face-direction";
 
 function torsoYaw(pose: PoseData) {
   const left = worldJoint(pose, 11);
@@ -38,12 +39,20 @@ function angleDelta(left: number, right: number) {
   return Math.abs(((left - right + 540) % 360) - 180);
 }
 
-export function compareOrientation(reference: PoseData, current?: PoseData): DirectionAssessment {
+export function compareOrientation(
+  reference: PoseData,
+  current?: PoseData,
+  faces?: { reference?: FaceDirection; current?: FaceDirection },
+): DirectionAssessment {
   if (!current) return { torso: "unavailable", head: "unavailable" };
   const expectedYaw = torsoYaw(reference);
   const actualYaw = torsoYaw(current);
   const torso: MatchStatus = expectedYaw === undefined || actualYaw === undefined
     ? "unavailable" : angleDelta(expectedYaw, actualYaw) <= matchPolicy.torsoDirectionDegrees ? "matched" : "not-matched";
+  if (faces?.reference && faces.current) {
+    const matched = faceDirectionsMatch(faces.reference, faces.current);
+    return { torso, head: matched ? "matched" : "not-matched" };
+  }
   const expectedHead = head(reference);
   const actualHead = head(current);
   const headMatch: MatchStatus = !expectedHead || !actualHead ? "unavailable" :

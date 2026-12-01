@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import type { LocalReference } from "../../../types/reference";
-import { deleteLocalReference, listLocalReferences, putLocalReference } from "../../../lib/local-storage/reference-store";
+import type { LocalReference, ReferenceData } from "../../../types/reference";
+import {
+  deleteLocalReference, listLocalReferences, putLocalReference, updateLocalReferenceAnalysis,
+} from "../../../lib/local-storage/reference-store";
 import {
   deleteAccountReference, downloadAccountReference, listAccountReferences, uploadAccountReference,
   type AccountReference,
 } from "../account-reference-repository";
-import { analyzeReferenceBlob, referenceAnalysisVersion, type ReferenceAnalysis } from "../reference-analysis";
+import { analyzeReferenceBlob, hasCurrentReferenceAnalysis, type ReferenceAnalysis } from "../reference-analysis";
 import { importReference } from "../reference-import";
 
 export type ChooseReference = (
@@ -160,14 +162,19 @@ export function LocalReferences({ choose, disabled, ownerId, onUploaded }: {
 
   function select(entry: LocalReference) {
     choose(entry.id, async signal => {
-      if (entry.analysis.analysisVersion === referenceAnalysisVersion) {
+      if (hasCurrentReferenceAnalysis(entry.analysis)) {
         return { ok: true, reference: entry.analysis };
       }
-      const result = await analyzeReferenceBlob(entry.id, entry.image);
-      if (result.ok && !signal.aborted) {
-        const updated = { ...entry, analysis: result.reference };
-        await putLocalReference(updated);
-        setEntries(existing => existing?.map(item => item.id === entry.id ? updated : item));
+      const result = await analyzeReferenceBlob(entry.id, entry.image, signal);
+      if (result.ok && hasCurrentReferenceAnalysis(result.reference) && !signal.aborted) {
+        const exists = await updateLocalReferenceAnalysis(entry.id, result.reference);
+        if (signal.aborted) return result;
+        if (!exists) {
+          setEntries(existing => existing?.filter(item => item.id !== entry.id));
+          return { ok: false, message: "이 기기에서 삭제된 레퍼런스입니다." };
+        }
+        setEntries(existing => existing?.map(item => item.id === entry.id
+          ? { ...item, analysis: result.reference } : item));
       }
       return result;
     });
@@ -289,14 +296,16 @@ function AccountCard({ ownerId, entry, choose, disabled, reload }: {
   disabled: boolean;
   reload: () => void;
 }) {
-  const cached = useRef<ReferenceAnalysis | undefined>(undefined);
+  const cached = useRef<ReferenceData | undefined>(undefined);
 
   function select() {
     choose(entry.object_id, async signal => {
       const blob = await downloadAccountReference(ownerId, entry.name, signal);
-      if (cached.current?.ok) return cached.current;
-      const result = await analyzeReferenceBlob(entry.object_id, blob);
-      if (result.ok && !signal.aborted) cached.current = result;
+      if (hasCurrentReferenceAnalysis(cached.current)) return { ok: true, reference: cached.current };
+      const result = await analyzeReferenceBlob(entry.object_id, blob, signal);
+      if (result.ok && hasCurrentReferenceAnalysis(result.reference) && !signal.aborted) {
+        cached.current = result.reference;
+      }
       return result;
     });
   }

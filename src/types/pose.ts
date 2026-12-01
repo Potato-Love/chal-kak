@@ -15,6 +15,13 @@ export interface PoseData {
   readonly worldLandmarks?: readonly Landmark[];
 }
 
+/** Face geometry measured in the unmirrored image. Offsets are ratios. */
+export interface FaceDirection {
+  readonly yawProxy: number;
+  readonly pitchProxy: number;
+  readonly rollDegrees: number;
+}
+
 export interface CompositionData {
   readonly centerX: number;
   readonly centerY: number;

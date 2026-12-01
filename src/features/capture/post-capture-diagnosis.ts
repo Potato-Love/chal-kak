@@ -4,6 +4,7 @@ import { jointAngleTolerance, matchPolicy } from "../matching/match-policy";
 import { posePartLabels } from "../pose/pose-part-labels";
 
 const edges = { left: "왼쪽", right: "오른쪽", top: "위쪽", bottom: "아래쪽" };
+const mirroredEdges = { left: "right", right: "left", top: "top", bottom: "bottom" } as const;
 
 type ErrorDetail = { ratio: number; tip: string };
 
@@ -32,13 +33,13 @@ function poseDiagnosis(assessment: MatchSnapshot["pose"]) {
   return { label: near ? "대체로 일치" : "보정 필요", error };
 }
 
-function compositionDiagnosis(assessment: MatchSnapshot["composition"]) {
+function compositionDiagnosis(assessment: MatchSnapshot["composition"], mirrored: boolean) {
   if (assessment?.status !== "available") return { label: "분석 불가" };
   if (assessment.result.matched) return { label: "일치" };
   const errors = assessment.result.edgeErrors;
   const error = errors && worst((Object.keys(edges) as (keyof typeof edges)[]).map(edge => ({
     ratio: errors[edge] / (edge === "left" || edge === "right" ? matchPolicy.compositionX : matchPolicy.compositionY),
-    tip: `인물의 ${edges[edge]} 경계를 목표 프레임에 맞춰 보세요.`,
+    tip: `인물의 ${edges[mirrored ? mirroredEdges[edge] : edge]} 경계를 목표 프레임에 맞춰 보세요.`,
   })));
   const near = error && error.ratio <= matchPolicy.compositionNearMatchMultiplier;
   return { label: near ? "대체로 일치" : "보정 필요", error };
@@ -46,7 +47,9 @@ function compositionDiagnosis(assessment: MatchSnapshot["composition"]) {
 
 export function diagnoseCapture(snapshot: MatchSnapshot) {
   const pose = poseDiagnosis(snapshot.pose);
-  const composition = snapshot.mode === "full-composition" ? compositionDiagnosis(snapshot.composition) : undefined;
+  const composition = snapshot.mode === "full-composition"
+    ? compositionDiagnosis(snapshot.composition, snapshot.mirrored ?? false)
+    : undefined;
   const errors = [pose.error, composition?.error].filter(error => error !== undefined);
   const diagnostics = snapshot.diagnostics;
   const directionLabel = (status: MatchStatus) => status === "matched" ? "비슷함" :
