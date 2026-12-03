@@ -2,7 +2,7 @@ import type { CaptureResult, MatchSnapshot } from "../../types/capture";
 import type { PoseData } from "../../types/pose";
 import type { ReferenceSelection } from "../../types/reference";
 import { estimateCaptureFace } from "../../lib/mediapipe/capture-face";
-import { guideFrame } from "../composition/composition-matcher";
+import { guideFrame, poseInOutputFrame } from "../composition/composition-matcher";
 import { evaluateLiveMatch } from "../guidance/live-match";
 import { compareOrientation } from "../orientation/orientation-analyzer";
 import { compareBodyLocal3D } from "../pose/body-local-3d-comparator";
@@ -79,16 +79,21 @@ export async function capturePhoto({
     capturedAtMs,
     mirrored: mirror,
     status,
+    scope: match.scope,
+    missingJoints: match.missing,
     pose: poseAssessment,
     composition: mode === "full-composition" ? compositionAssessment : undefined,
   });
   const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
-  const bodyLocal3D = pose ? compareBodyLocal3D(reference.pose, pose) : "unavailable";
+  const visiblePose = poseInOutputFrame(pose);
+  const bodyLocal3D = visiblePose
+    ? compareBodyLocal3D(reference.pose, visiblePose, reference.scope?.joints)
+    : "unavailable";
   const [photo, face] = await Promise.all([
     encodeJpeg(output),
-    estimateCaptureFace(frame, pose, !!reference.faceDirection, signal),
+    estimateCaptureFace(frame, visiblePose, !!reference.faceDirection, signal),
   ]);
   if (signal.aborted) return;
-  const direction = compareOrientation(reference.pose, pose, { reference: reference.faceDirection, current: face.direction });
+  const direction = compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: face.direction });
   return { photo, snapshot: { ...snapshot, diagnostics: { ...direction, bodyLocal3D, eyes: face.eyes, sharpness } } };
 }

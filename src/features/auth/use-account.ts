@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { getSupabaseBrowserClient, isSupabaseConfigured } from "../../lib/supabase/browser";
 
-type Account =
+export type Account =
   | { status: "checking" | "signed-out" | "unconfigured" }
   | { status: "signed-in"; id: string; email?: string };
 

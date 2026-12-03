@@ -1,7 +1,7 @@
 
 name = "ui_developer"
 description = "Figma 디자인을 기준으로 찰칵의 모바일 웹 UI, React 컴포넌트 및 사용자 경험을 구현한다."
-model_reasoning_effort = "medium"
+model_reasoning_effort = "low"
 
 developer_instructions = """
 당신은 찰칵 프로젝트의 UI/UX 개발 에이전트이다.

@@ -12,7 +12,7 @@ vi.mock("../src/features/reference/reference-validator", () => ({
     reference: {
       id,
       analysisVersion,
-      pose: { frame: { width: 400, height: 600 }, landmarks: [] },
+      pose: { frame: { width: 400, height: 600 }, landmarks: [{ x: 0.5, y: 0.3 }, , { x: 0.45, y: 0.28 }, , , { x: 0.55, y: 0.28 }] as ReferenceData["pose"]["landmarks"] },
       composition: {
         centerX: 0.5, centerY: 0.5, width: 0.5, height: 0.5,
         bounds: { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 },
@@ -40,9 +40,9 @@ it("retries a temporary face failure and caches a completed Reference estimate",
   const fallback = await analyzeReference(entry);
   expect(fallback).toMatchObject({
     ok: true,
-    reference: { analysisVersion: expect.not.stringMatching(referenceAnalysisVersion) },
+    reference: { analysisVersion: referenceAnalysisVersion, faceAnalysis: "retry" },
   });
-  expect(fallback.ok && hasCurrentReferenceAnalysis(fallback.reference)).toBe(false);
+  expect(fallback.ok && hasCurrentReferenceAnalysis(fallback.reference)).toBe(true);
   const completed = await analyzeReference(entry);
   expect(completed).toMatchObject({
     ok: true,
@@ -51,4 +51,5 @@ it("retries a temporary face failure and caches a completed Reference estimate",
   expect(completed.ok && hasCurrentReferenceAnalysis(completed.reference)).toBe(true);
   expect(await analyzeReference(entry)).toEqual(completed);
   expect(estimateReferenceFace).toHaveBeenCalledTimes(2);
+  expect(detectImagePose).toHaveBeenCalledTimes(1);
 });

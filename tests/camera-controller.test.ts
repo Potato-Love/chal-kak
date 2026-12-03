@@ -48,6 +48,19 @@ describe("camera preview lifecycle", () => {
     expect(video.srcObject).toBeNull();
     expect(stop).toHaveBeenCalledOnce();
   });
+
+  it("keeps a permitted stream attached when autoplay is blocked", async () => {
+    const { stop, stream, video, controller, element } = fixtures();
+    video.play.mockRejectedValueOnce(new DOMException("Gesture required", "NotAllowedError"));
+    await expect(attachCameraPreview(element, controller.signal, async () => stream)).resolves.toEqual({
+      stream, awaitingPlayback: true,
+    });
+    expect(video.srcObject).toBe(stream);
+    expect(stop).not.toHaveBeenCalled();
+    controller.abort();
+    expect(video.srcObject).toBeNull();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 });
 
 describe("camera switching", () => {

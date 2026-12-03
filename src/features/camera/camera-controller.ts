@@ -36,7 +36,7 @@ export async function openCameraPreview(
 ) {
   const previous = request.previous;
   try {
-    const stream = await attachCameraPreview(video, signal, async () => {
+    const attachment = await attachCameraPreview(video, signal, async () => {
       const opened = await devices.getUserMedia({
         audio: false,
         video: { facingMode: previous ? { exact: request.facing } : { ideal: request.facing } },
@@ -49,22 +49,22 @@ export async function openCameraPreview(
       }
       return opened;
     });
-    if (!stream) return;
-    const camera = cameraSettings(stream);
+    if (!attachment) return;
+    const camera = cameraSettings(attachment.stream);
     return {
-      stream,
+      ...attachment,
       camera: { ...camera, facing: camera.facing ?? (previous ? request.facing : undefined) },
       restored: false,
     };
   } catch (error) {
     if (!previous || signal.aborted || !canRestore(error)) throw error;
-    const stream = await attachCameraPreview(video, signal, () => devices.getUserMedia({
+    const attachment = await attachCameraPreview(video, signal, () => devices.getUserMedia({
       audio: false,
       video: previous.deviceId ? { deviceId: { exact: previous.deviceId } } :
         { facingMode: { ideal: previous.facing ?? "environment" } },
     }));
-    if (!stream) return;
-    return { stream, camera: cameraSettings(stream), restored: true };
+    if (!attachment) return;
+    return { ...attachment, camera: cameraSettings(attachment.stream), restored: true };
   }
 }
 
@@ -72,7 +72,7 @@ export async function attachCameraPreview(
   video: HTMLVideoElement,
   signal: AbortSignal,
   requestStream: () => Promise<MediaStream>,
-): Promise<MediaStream | undefined> {
+): Promise<{ stream: MediaStream; awaitingPlayback: boolean } | undefined> {
   if (signal.aborted) return;
 
   const stream = await requestStream();
@@ -89,8 +89,11 @@ export async function attachCameraPreview(
   try {
     video.srcObject = stream;
     await video.play();
-    if (!signal.aborted) return stream;
+    if (!signal.aborted) return { stream, awaitingPlayback: false };
   } catch (error) {
+    if (!signal.aborted && error instanceof DOMException && error.name === "NotAllowedError") {
+      return { stream, awaitingPlayback: true };
+    }
     signal.removeEventListener("abort", release);
     if (signal.aborted) return;
     release();

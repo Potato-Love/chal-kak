@@ -13,6 +13,7 @@
     "@mediapipe/tasks-vision": "1.0.1",
     "@supabase/supabase-js": "^2.119.2",
     "next": "16.4.6",
+    "playwright-core": "1.65.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

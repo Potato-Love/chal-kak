@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import type { CaptureResult } from "@/types/capture";
 import { diagnoseCapture } from "@/features/capture/post-capture-diagnosis";
-import { ReviewSave } from "@/features/gallery/components/review-save";
+import { ReviewSave, reviewSecondaryAction } from "@/features/gallery/components/review-save";
 import { useCaptureSession } from "@/features/session/capture-session-provider";
 
 function CapturePhoto({ result }: { result: CaptureResult }) {
@@ -26,23 +26,23 @@ function CapturePhoto({ result }: { result: CaptureResult }) {
   }, [result.photo]);
 
   return (
-    <>
+    <section aria-label="촬영 사진" className="flex flex-col gap-3">
       {/* The photo is a local Blob managed through the element refs. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img ref={preview} alt="촬영한 사진" className="w-full rounded-lg" style={{ width: "100%", aspectRatio: "3 / 4" }} />
+      <img ref={preview} alt="촬영한 사진" className="aspect-[3/4] w-full rounded-sm bg-neutral-100 object-contain" />
       <a
         ref={download}
         download={`chal-kak-${result.snapshot.capturedAtMs}.jpg`}
-        className="self-start rounded border px-3 py-2 underline"
+        className={reviewSecondaryAction}
       >
         기기에 다운로드
       </a>
-    </>
+    </section>
   );
 }
 
 export default function ReviewPage() {
-  const { session, dispatch } = useCaptureSession();
+  const { session, dispatch, usageRecordingFailed } = useCaptureSession();
   const router = useRouter();
   const retaking = useRef(false);
 
@@ -58,43 +58,63 @@ export default function ReviewPage() {
   const { result } = session;
   const diagnosis = diagnoseCapture(result.snapshot);
   return (
-    <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 px-6 py-12">
-      <h1 className="text-2xl font-semibold">촬영 결과</h1>
-      <section aria-label="촬영 당시 판정">
-        <p>자세 · {diagnosis.pose}</p>
-        {diagnosis.composition && <p>구도 · {diagnosis.composition}</p>}
-        {diagnosis.tip && <p className="mt-2">{diagnosis.tip}</p>}
-      </section>
+    <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-5 bg-white px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-neutral-950 scheme-light">
+      <header className="flex min-h-11 items-center justify-center">
+        <h1 className="text-base font-semibold">촬영 결과</h1>
+      </header>
+
       <CapturePhoto result={result} />
+
+      <section aria-label="촬영 당시 판정" className="space-y-3">
+        <dl className="flex flex-wrap gap-2 text-sm">
+          <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
+            <dt className="text-neutral-600">자세</dt>
+            <dd className="font-medium">{diagnosis.pose}</dd>
+          </div>
+          {diagnosis.composition && (
+            <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
+              <dt className="text-neutral-600">구도</dt>
+              <dd className="font-medium">{diagnosis.composition}</dd>
+            </div>
+          )}
+        </dl>
+        {diagnosis.tip && <p className="text-sm text-neutral-700">{diagnosis.tip}</p>}
+      </section>
       {diagnosis.details && (
-        <section aria-label="추가 사진 진단">
-          <h2 className="mb-2 font-semibold">추가 사진 진단</h2>
-          <dl className="grid gap-1 text-sm">
+        <details className="rounded-lg border border-neutral-200 px-4 text-sm">
+          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 font-medium focus-visible:outline-2">
+            추가 사진 진단
+            <span aria-hidden="true" className="text-neutral-500">⌄</span>
+          </summary>
+          <dl className="grid gap-2 border-t border-neutral-100 pt-3 pb-4">
             {diagnosis.details.map(detail => (
               <div key={detail.label} className="flex justify-between gap-4">
-                <dt>{detail.label}</dt>
-                <dd>{detail.result}</dd>
+                <dt className="text-neutral-600">{detail.label}</dt>
+                <dd className="text-right">{detail.result}</dd>
               </div>
             ))}
           </dl>
-        </section>
+        </details>
       )}
-      <ReviewSave key={session.attemptId} result={result} />
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="rounded border px-3 py-2" onClick={() => {
-          retaking.current = true;
-          dispatch({ type: "retake" });
-          router.replace("/camera");
-        }}>
-          재촬영
-        </button>
-        <button type="button" className="rounded border px-3 py-2" onClick={() => {
-          dispatch({ type: "reset" });
-          router.replace("/");
-        }}>
-          완료
-        </button>
-      </div>
+      {usageRecordingFailed && <p role="status" className="text-sm text-neutral-600">레퍼런스 이용 이력을 저장하지 못했습니다.</p>}
+      <footer className="mt-auto flex flex-col gap-2.5">
+        <ReviewSave key={session.attemptId} result={result} />
+        <div className="grid grid-cols-2 gap-2.5">
+          <button type="button" className={reviewSecondaryAction} onClick={() => {
+            retaking.current = true;
+            dispatch({ type: "retake" });
+            router.replace("/camera");
+          }}>
+            재촬영
+          </button>
+          <button type="button" className="min-h-11 cursor-pointer rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-800" onClick={() => {
+            dispatch({ type: "reset" });
+            router.replace("/");
+          }}>
+            완료
+          </button>
+        </div>
+      </footer>
     </main>
   );
 }

@@ -10,6 +10,7 @@ export interface CompositionMatchResult {
   matched: boolean;
   positionError: number;
   sizeError: number;
+  limbSizeDelta?: number;
   edgeErrors?: Readonly<Record<"left" | "right" | "top" | "bottom", number>>;
 }
 

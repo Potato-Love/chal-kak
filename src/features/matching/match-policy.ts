@@ -53,3 +53,22 @@ export function requiredMatchStatus(
   if (pose === "unavailable" || composition === "unavailable") return "unavailable";
   return pose === "matched" && composition === "matched" ? "matched" : "not-matched";
 }
+
+
+export const referenceCoveragePolicy = {
+  inset: 0.01,
+  singleLimbConfidence: 0.50,
+  singleLimbSegmentRatio: 0.03,
+  singleLimbTotalRatio: 0.12,
+  minPartialSpanRatio: 0.12,
+};
+
+export function inFrame(point: Landmark | undefined, inset = 0): point is Landmark {
+  return !!point && point.x >= inset && point.x <= 1 - inset &&
+    point.y >= inset && point.y <= 1 - inset;
+}
+
+export function singleLimbLandmark(point: Landmark | undefined): point is Landmark {
+  const min = referenceCoveragePolicy.singleLimbConfidence;
+  return usableLandmark(point, min) && (point.visibility ?? 0) >= min && (point.presence === undefined || point.presence >= min);
+}

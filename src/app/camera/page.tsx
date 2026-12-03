@@ -19,6 +19,7 @@ export default function CameraPage() {
     <CameraPreview
       key={session.attemptId}
       selection={session.selection}
+      onModeChange={mode => dispatch({ type: "change-mode", mode })}
       onCapture={result => dispatch({ type: "capture", attemptId: session.attemptId, result })}
     />
   );

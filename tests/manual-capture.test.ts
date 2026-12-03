@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { capturePhoto } from "../src/features/capture/capture-controller";
+import { validateReference } from "../src/features/reference/reference-validator";
 import { diagnoseCapture } from "../src/features/capture/post-capture-diagnosis";
 import { getImageFaceLandmarker } from "../src/lib/mediapipe/face-landmarker";
 import type { MatchSnapshot } from "../src/types/capture";
@@ -82,6 +83,27 @@ describe("manual capture", () => {
     await expect(result).resolves.toBeUndefined();
     expect(acceptFrame).toHaveBeenCalledWith(expect.objectContaining({ status: "unavailable" }), undefined);
     expect(toBlob).not.toHaveBeenCalled();
+  });
+
+  it("rejects a partial-reference shutter frame when a required wrist is outside the JPEG", async () => {
+    const landmarks: Landmark[] = [];
+    landmarks[11] = { x: 0.25, y: 0.5, visibility: 0.95 };
+    landmarks[13] = { x: 0.5, y: 0.5, visibility: 0.95 };
+    landmarks[15] = { x: 0.75, y: 0.5, visibility: 0.95 };
+    const validated = validateReference("arm", "test", { width: 300, height: 400 }, [landmarks]);
+    if (!validated.ok) throw new Error(validated.message);
+    const source = { frame: { width: 1600, height: 1200 }, landmarks: [...landmarks] };
+    source.landmarks[15] = { ...landmarks[15], x: 0.8 };
+    const chosen = { ...selection, reference: validated.reference };
+    const automatic = camera(match => match.autoShootMatch, source, chosen);
+    await expect(automatic.result).resolves.toBeUndefined();
+    expect(automatic.toBlob).not.toHaveBeenCalled();
+
+    const manual = camera(undefined, source, chosen);
+    manual.toBlob.mock.calls[0][0](new Blob(["jpeg"], { type: "image/jpeg" }));
+    const result = await manual.result;
+    expect(result?.snapshot).toMatchObject({ status: "unavailable", missingJoints: [15] });
+    expect(result && diagnoseCapture(result.snapshot).pose).toBe("분석 불가");
   });
 
   function faceSelection() {

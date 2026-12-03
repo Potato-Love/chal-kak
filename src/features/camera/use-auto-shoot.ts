@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { advanceAutoShoot, autoShootPolicy } from "../capture/auto-shoot";
 import type { PoseData } from "../../types/pose";
 
-export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => void) {
+export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => void, indices?: readonly number[]) {
   const progress = useRef<ReturnType<typeof advanceAutoShoot>["window"]>(null);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -22,13 +22,13 @@ export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => 
       document.removeEventListener("visibilitychange", cancel);
       cancel();
     };
-  }, [enabled]);
+  }, [enabled, indices]);
 
   function observe(pose: PoseData | undefined, sampledAt: number) {
     if (!enabled || document.hidden) return;
     clearTimeout(expiry.current);
     const fresh = performance.now() - sampledAt < autoShootPolicy.maxSampleGapMs;
-    const next = advanceAutoShoot(progress.current, fresh ? pose : undefined, sampledAt);
+    const next = advanceAutoShoot(progress.current, fresh ? pose : undefined, sampledAt, indices);
     progress.current = next.window;
     setCountdown(next.countdown);
     if (next.window) {

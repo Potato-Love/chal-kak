@@ -4,6 +4,7 @@ import type {
   MatchStatus,
   PoseMatchResult,
 } from "./matching";
+import type { ReferenceScope } from "./reference";
 import type { CaptureDiagnostics } from "./capture-diagnostics";
 
 export type CaptureMode = "pose" | "full-composition";
@@ -16,6 +17,8 @@ export interface MatchSnapshot {
   /** Whether the saved JPEG is horizontally reflected. */
   readonly mirrored?: boolean;
   readonly status: MatchStatus;
+  readonly scope?: ReferenceScope;
+  readonly missingJoints?: readonly number[];
   readonly pose: MatchAssessment<{
     readonly matched: PoseMatchResult["matched"];
     readonly jointErrors: Readonly<PoseMatchResult["jointErrors"]>;

@@ -2,7 +2,7 @@ import type { FaceDirection, PoseData } from "../../types/pose";
 import type { DirectionAssessment } from "../../types/capture-diagnostics";
 import type { MatchStatus } from "../../types/matching";
 import { worldJoint } from "../pose/body-local-3d-comparator";
-import { matchPolicy, usableLandmark } from "../matching/match-policy";
+import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
 import { faceDirectionsMatch } from "./face-direction";
 
 function torsoYaw(pose: PoseData) {
@@ -22,7 +22,7 @@ function head(pose: PoseData) {
   const nose = landmarks[0];
   const left = landmarks[7];
   const right = landmarks[8];
-  if (!usableLandmark(nose, 0.60) || !usableLandmark(left, 0.60) || !usableLandmark(right, 0.60)) return;
+  if (![nose, left, right].every(point => inFrame(point)) || !usableLandmark(nose, 0.60) || !usableLandmark(left, 0.60) || !usableLandmark(right, 0.60)) return;
   const dx = (left.x - right.x) * frame.width;
   const dy = (left.y - right.y) * frame.height;
   const width = Math.hypot(dx, dy);

@@ -1,10 +1,12 @@
 import { getSupabaseBrowserClient } from "../../lib/supabase/browser";
 import type { CaptureResult } from "../../types/capture";
+import { deleteOwnedReferenceImage } from "../reference/delete-owned-reference-image";
 
 const pageSize = 8;
 const captureNames = new WeakMap<Blob, string>();
 
 export interface GalleryPhoto {
+  id?: string;
   name: string;
   createdAt: string | null;
 }
@@ -49,7 +51,7 @@ export async function listPhotos(ownerId: string, page: number, signal: AbortSig
   return {
     photos: data.slice(0, pageSize)
       .filter(file => file.id)
-      .map(file => ({ name: file.name, createdAt: file.created_at })),
+      .map(file => ({ id: file.id ?? undefined, name: file.name, createdAt: file.created_at })),
     hasMore: data.length > pageSize,
   };
 }
@@ -61,6 +63,5 @@ export async function downloadPhoto(ownerId: string, name: string, signal: Abort
 }
 
 export async function deletePhoto(ownerId: string, name: string) {
-  const { error } = await photosBucket().remove([`${ownerId}/${name}`]);
-  if (error) throw error;
+  await deleteOwnedReferenceImage(ownerId, "capture-photos", name);
 }

@@ -71,7 +71,7 @@ flowchart TB
 | PD | 분석, 매칭, 행동 선택, 촬영 정책, 서비스 규칙 | `PoseDetector`, `PoseMatcher`, `CompositionMatcher`, `OrientationAnalyzer`, `MatchPolicy`, `GuidanceEngine`, `OneCueController`, `CaptureController`, `PostCaptureDiagnosis`, `ReferenceResolver`, `ReferencePublication`, `ReferenceUsageManager` |
 | DM | 로컬/원격 데이터 저장 및 조회 | `LocalReferenceRepository`, `ReferenceRepository`, `PhotoRepository`, `PublicReferenceRepository`, `SavedReferenceRepository`, Supabase Adapter |
 
-HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. PD 중 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다.
+HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. 실시간 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다. 게시 전 검증은 저장된 정지 사진 한 장에 한해 예외로 둔다. Next.js 서버가 회원 권한으로 비공개 원본을 읽고, 격리된 Chromium에서 기존 MediaPipe 포즈 검증을 실행한다. 검증에 사용한 사진과 랜드마크는 별도로 보관하지 않는다.
 
 ## 5. 디렉터리 및 모듈 경계
 
@@ -150,13 +150,15 @@ chal-kak/
 **라우팅과 상태의 소유권**
 
 - `/`는 공개 레퍼런스·저장된 레퍼런스·내 사진의 Reference Library다. Reference 미리보기·선택 자체가 카메라 접근을 요구하지 않는다.
-- 사용자가 Reference를 선택하면 `ReferenceSelection`을 검증/활성화하고 `/camera`로 이동한다. 카메라 권한은 **CameraView가 진입한 뒤** 요청한다. 분석·검증 실패 시에는 이동하지 않는다.
+- 미리보기와 촬영 모드 선택은 Library UI 상태다. 미리보기에서 촬영하기를 누르면 레퍼런스 접근 및 분석을 검증하고, 성공한 경우에만 모드와 함께 `ReferenceSelection`을 활성화하여 `/camera`로 이동한다. 카메라 권한은 **CameraView가 진입한 뒤** 요청한다.
 - `/camera`는 공통 촬영 세션의 `ready` 상태와 검증된 `ReferenceSelection`을 사용한다. 선택이 없으면 `/`로 돌아간다.
+- Camera의 Reference 썸네일은 Library에서 이미 연 정적 이미지 경로 또는 Blob을 활성 세션에서 재사용한다. 썸네일은 매칭 오버레이와 분리하고, Blob URL은 Camera에서 사용하는 동안만 유지한다.
 - Library와 Camera는 메모리의 React Context로 세션을 공유한다. Library 복귀 시 활성 선택을 초기화하고, Camera 이탈 시 연결된 스트림과 뒤늦게 반환되는 스트림의 트랙을 종료한다.
 - `/review`는 세션의 `CaptureResult`와 해당 Reference에 의존한다. 화면 전환 중 Blob/메타데이터를 유지하고, 새로고침으로 세션이 소실되었을 경우 Library로 안전하게 복귀한다.
 - `features/session/capture-session.ts`는 활성 Reference·촬영 모드·촬영 결과를 라우트 사이에서 일시 유지하는 책임을 갖는다. 선택 정보는 React Context 또는 세션 저장소로 전달한다. **IndexedDB에 보관한 Reference 목록·미리보기 캐시가 곧 활성 선택을 뜻하지는 않는다.**
 - 내 사진 탭은 기존 Gallery의 조회·저장·삭제·인증 UI 및 Repository를 재사용한다. Gallery 자체는 촬영 세션과 독립적이다. 기존 `/gallery` 경로는 내 사진 탭으로 연결하는 호환 경로를 권장한다.
 - 공개 이미지 접근은 현재 공개 상태에 근거한다. 별도 사진 공유 토큰은 제품 인터페이스에 포함하지 않는다.
+- 하단 마이페이지는 `/login`에서 제공한다. 내 사진과 저장된 레퍼런스 링크는 라이브러리의 해당 탭을 연다.
 - `/login`은 Supabase Auth의 이메일·비밀번호 로그인과 현재 브라우저의 로그아웃을 제공한다. 브라우저 세션은 계정 표시와 사진첩 진입 안내에 사용한다. 비공개 사진 접근 권한은 Supabase RLS와 Storage 정책에서 검증한다.
 
 **의존성 규칙**
@@ -207,13 +209,13 @@ stateDiagram-v2
 |---|---|
 | `Landmark` | x/y, 선택적 z·visibility·presence, 해부학적 좌우 의미 |
 | `PoseData` | 원본 프레임 픽셀 크기, 이미지 랜드마크, 선택적 world landmarks |
-| `ReferenceData` | Reference ID, PoseData, CompositionData, 분석 버전 |
+| `ReferenceData` | Reference ID, PoseData, CompositionData, 분석 버전, 등록 시 확정한 관절·각도·방향·구도 비교 범위 |
 | `ReferenceSelection` | 사용자가 명시적으로 선택한 검증된 Reference 데이터, 촬영 모드, 선택 시각 |
 | `CompositionData` | 인물 Bounding Box·중심·크기·프레임 기준·여백 |
 | `PoseMatchResult` | 관절·Segment별 2D 오차, 검출 가능 여부, hard-match 판정, 3D 보조 비교 |
 | `CompositionMatchResult` | 경계·중심·크기별 오차, 허용치 및 판정 |
 | `OrientationResult` | 몸통·머리 방향, 얼굴/눈 신뢰도, 촬영 품질 참고 신호 |
-| `MatchSnapshot` | 촬영 시각·Reference ID·모드·전체 판정·Pose와 선택적 Composition/Orientation 판정. 분석 불가와 불일치를 구분 |
+| `MatchSnapshot` | 촬영 시각·Reference ID·모드·전체 판정·Pose와 선택적 Composition/Orientation 판정, 비교 범위와 현재 프레임에서 분석할 수 없던 항목. 비교 제외·분석 불가·불일치를 구분 |
 | `GuidanceAction` | actor, phase, cueKey, text, priority, 심각도 및 안정화 상태 |
 | `CaptureResult` | 촬영 Blob과 MatchSnapshot. Review 진단은 이후 스냅샷에서 계산 |
 | `ReferenceCatalogEntry` (논리 계약) | 안정적인 Reference ID, 이미지 식별자/기본 제공 키, 표시 정보, 출처 및 공개 상태. 접근 가능한 목록만 반환 |
@@ -309,8 +311,10 @@ flowchart TD
 ```
 
 - `ReferenceResolver`는 출처별 이미지 및 안정적인 식별자를 취득하고 접근 권한을 확인한다. `PublicReferenceRepository`는 기본 제공·공개 항목을, `SavedReferenceRepository`는 등록·저장·이용 관계를 합친 목록을 제공한다. `PhotoRepository`는 본인 촬영 사진을 제공한다.
-- 등록 절차: 파일 형식·크기·해상도 검사 → JPEG 정규화 → 정적 Pose Landmarker로 인물 수 및 Landmark/World Landmark 추출 → 전신 가시성·인물 크기·크롭·기하 검증 → 공통 ReferenceData 생성 → 회원 계정 또는 비회원 기기에 저장. 검증·저장 실패는 이유와 재시도를 제공한다.
+- 등록 절차: 파일 형식·크기·해상도 검사 → JPEG 정규화 → 정적 Pose Landmarker로 인물 수 및 Landmark/World Landmark 추출 → 가시성·크기·크롭·기하 검증을 거쳐 비교 범위 확정 → 공통 ReferenceData 생성 → 회원 계정 또는 비회원 기기에 저장. 검증·저장 실패는 이유와 재시도를 제공한다.
 - 기본 레퍼런스는 선택 시 이미지 모드로 분석한다. SDK와 일치하는 WASM은 같은 출처의 `/mediapipe/`에서 제공하고 이미지·모델은 정적 자산으로 제공한다. Reference ID와 분석 버전으로 캐시하고 모델·스키마 버전이 바뀌면 재분석 또는 무효화한다. 기본 제공 사진과 모델은 프로토타입 자산을 재사용할 수 있다.
+
+촬영 중 포즈, 구도, 스켈레톤, 안내와 자동 촬영은 레퍼런스에서 확정한 범위를 공유한다. 각도는 원본의 픽셀 종횡비로 계산하고 비교 관절의 프레임 포함 여부는 미리보기와 JPEG에 공통인 3:4 크롭으로 확인한다. 구도는 양쪽 영상에서 동일 관절을 사용한다. 셔터 프레임의 필수 관절을 읽을 수 없으면 자동 촬영을 취소한다. 얼굴·몸통 방향과 3D는 입력 조건을 충족할 때만 보조로 계산한다.
 
 ### 9.2 영속화 및 접근 경계
 
@@ -355,3 +359,5 @@ flowchart TD
 - [공통 개발·협업 규칙](../AGENTS.md)
 - [전체 테스트 계획](TEST_PLAN.md)
 - [개발 환경 및 실행 안내](../README.md)
+
+부분 신체와 전신의 구도 비교는 Reference에서 고정한 주요 관절을 기준으로 한다. 전신에서는 신뢰할 수 있는 머리 위쪽과 발 아래쪽의 경계점도 채택하고 머리·발 잘림 안전 게이트를 별도로 유지한다.
