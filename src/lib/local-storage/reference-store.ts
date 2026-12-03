@@ -35,6 +35,10 @@ export function putLocalReference(reference: LocalReference) {
   return transaction("readwrite", store => store.put(reference));
 }
 
+export function getLocalReference(id: string): Promise<LocalReference | undefined> {
+  return transaction("readonly", store => store.get(id));
+}
+
 export async function updateLocalReferenceAnalysis(id: string, analysis: ReferenceData) {
   const existing = await transaction("readwrite", store => {
     const request: IDBRequest<LocalReference | undefined> = store.get(id);

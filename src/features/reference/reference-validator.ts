@@ -1,33 +1,23 @@
 import type { Landmark, PoseData } from "../../types/pose";
-import type { ReferenceData } from "../../types/reference";
-import { bodyJointVisibility, usableLandmark } from "../matching/match-policy";
-
-const requiredJoints = Object.entries(bodyJointVisibility).map(([index, minVisibility]) =>
-  [Number(index), minVisibility] as const);
-const segments = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28]];
+import type { ReferenceData, ReferenceScope } from "../../types/reference";
+import { hasClippedHeadOrFeet, subjectComposition } from "../composition/composition-matcher";
+import { bodyJointVisibility, inFrame, referenceCoveragePolicy, singleLimbLandmark, usableLandmark } from "../matching/match-policy";
+import { poseAngles, poseSegments } from "../pose/pose-matcher";
 
 const messages = {
   invalidImage: "사진 크기를 확인할 수 없습니다.",
   noPerson: "사진에서 인물을 찾지 못했습니다.",
   multiplePeople: "한 명만 나온 사진을 선택해 주세요.",
-  cropped: "팔이나 다리 일부가 사진 밖으로 잘려 있습니다.",
-  lowConfidence: "팔과 다리가 선명하게 보이는 사진을 선택해 주세요.",
-  tooSmall: "인물이 더 크게 나온 사진을 선택해 주세요.",
+  lowConfidence: "관절 세 곳이 이어져 자세를 비교할 수 있는 사진을 선택해 주세요.",
+  tooSmall: "비교할 신체 부위가 더 크게 나온 사진을 선택해 주세요.",
   invalidGeometry: "자세를 안정적으로 확인할 수 없습니다.",
 };
 
 type Failure = keyof typeof messages;
-
-type ValidationResult =
-  | { ok: true; reference: ReferenceData }
-  | { ok: false; reason: Failure; message: string };
+type ValidationResult = { ok: true; reference: ReferenceData } | { ok: false; reason: Failure; message: string };
 
 function reject(reason: Failure): ValidationResult {
   return { ok: false, reason, message: messages[reason] };
-}
-
-function hasPosition(joint: Landmark | undefined): joint is Landmark {
-  return !!joint && Number.isFinite(joint.x) && Number.isFinite(joint.y);
 }
 
 export function validateReference(
@@ -40,58 +30,77 @@ export function validateReference(
   if (!Number.isFinite(frame.width) || !Number.isFinite(frame.height) || frame.width < 32 || frame.height < 32) {
     return reject("invalidImage");
   }
-  if (poses.length === 0) return reject("noPerson");
+  if (!poses.length) return reject("noPerson");
   if (poses.length > 1) return reject("multiplePeople");
 
   const landmarks = poses[0];
-  const required = requiredJoints.map(([index, minVisibility]) => ({
-    joint: landmarks[index],
-    minVisibility,
-  }));
-  if (required.some(({ joint }) => hasPosition(joint) &&
-    (joint.x < 0.01 || joint.x > 0.99 || joint.y < 0.01 || joint.y > 0.99))) {
-    return reject("cropped");
-  }
-  if (required.some(({ joint, minVisibility }) => !usableLandmark(joint, minVisibility))) {
-    return reject("lowConfidence");
+  const policy = referenceCoveragePolicy;
+  const eligible = (index: keyof typeof bodyJointVisibility) =>
+    inFrame(landmarks[index], policy.inset) && usableLandmark(landmarks[index], bodyJointVisibility[index]);
+  const shortSide = Math.min(frame.width, frame.height);
+  const lengthRatio = (a: number, b: number) => Math.hypot(
+    (landmarks[a].x - landmarks[b].x) * frame.width,
+    (landmarks[a].y - landmarks[b].y) * frame.height,
+  ) / shortSide;
+  const validEdge = (a: keyof typeof bodyJointVisibility, b: keyof typeof bodyJointVisibility) =>
+    eligible(a) && eligible(b) && lengthRatio(a, b) >= 0.005;
+
+  const angles = poseAngles.filter(([, a, b, c]) => validEdge(a, b) && validEdge(b, c));
+  const segments = poseSegments.filter(([, a, b]) => validEdge(a, b));
+  if (!angles.length) return reject("lowConfidence");
+
+  const joints = [...new Set<number>([
+    ...angles.flatMap(([, a, b, c]) => [a, b, c]),
+    ...segments.flatMap(([, a, b]) => [a, b]),
+  ])].sort((a, b) => a - b);
+  const full = angles.length === poseAngles.length && segments.length === poseSegments.length && !hasClippedHeadOrFeet(landmarks);
+  const singleLimb = joints.length === 3;
+  const soleAngle = angles.length === 1 ? angles[0] : undefined;
+  const strictJoints = soleAngle && !soleAngle[0].endsWith("Hip") ? soleAngle.slice(1) as readonly number[] : undefined;
+  if (singleLimb && !strictJoints) return reject("lowConfidence");
+  if (strictJoints) {
+    const [a, b, c] = strictJoints;
+    if (!strictJoints.every(index => singleLimbLandmark(landmarks[index]))) {
+      return reject("lowConfidence");
+    }
+    const first = lengthRatio(a, b);
+    const second = lengthRatio(b, c);
+    if (Math.min(first, second) < policy.singleLimbSegmentRatio || first + second < policy.singleLimbTotalRatio) {
+      return reject("tooSmall");
+    }
   }
 
-  const visible = landmarks.filter(joint => hasPosition(joint) && (joint.visibility ?? 1) >= 0.25);
-  const xs = visible.map(joint => joint.x);
-  const ys = visible.map(joint => joint.y);
-  const bounds = {
-    left: Math.max(0, Math.min(...xs)),
-    top: Math.max(0, Math.min(...ys)),
-    right: Math.min(1, Math.max(...xs)),
-    bottom: Math.min(1, Math.max(...ys)),
+  const kind = full ? "full" : singleLimb ? "single-limb" : "partial";
+  const anchors = [...joints];
+  if (full) {
+    const extend = (candidates: number[], boundary: number, before: (a: number, b: number) => boolean) => {
+      let best: number | undefined;
+      for (const index of candidates) {
+        const point = landmarks[index];
+        if (inFrame(point) && usableLandmark(point, 0.5) && before(point.y, boundary)) {
+          best = index;
+          boundary = point.y;
+        }
+      }
+      if (best !== undefined) anchors.push(best);
+    };
+    extend([0, 2, 5, 7, 8], Math.min(landmarks[11].y, landmarks[12].y), (a, b) => a < b);
+    extend([29, 30, 31, 32], Math.max(landmarks[27].y, landmarks[28].y), (a, b) => a > b);
+  }
+  const scope: ReferenceScope = {
+    kind, joints, anchors, strictJoints,
+    angles: angles.map(([name]) => name),
+    segments: segments.map(([name]) => name),
   };
-  const width = bounds.right - bounds.left;
-  const height = bounds.bottom - bounds.top;
-  if (width < 0.12 || height < 0.32) return reject("tooSmall");
-  if (segments.some(([start, end]) =>
-    Math.hypot(landmarks[end].x - landmarks[start].x, landmarks[end].y - landmarks[start].y) < 0.005)) {
-    return reject("invalidGeometry");
-  }
+  const composition = subjectComposition(landmarks, scope.anchors, singleLimb);
+  if (!composition) return reject("invalidGeometry");
+  const fullBounds = full ? subjectComposition(landmarks) : undefined;
+  if (full ? !fullBounds || fullBounds.width < 0.12 || fullBounds.height < 0.32 :
+      !singleLimb && Math.hypot(composition.width * frame.width, composition.height * frame.height) <
+        shortSide * policy.minPartialSpanRatio) return reject("tooSmall");
 
-  const world = worldPoses?.[0];
-  const worldLandmarks = world?.length === landmarks.length &&
-    requiredJoints.every(([index]) => hasPosition(world[index]) && Number.isFinite(world[index].z))
-    ? world
-    : undefined;
   return {
     ok: true,
-    reference: {
-      id,
-      analysisVersion,
-      pose: { frame, landmarks, worldLandmarks },
-      composition: {
-        bounds,
-        width,
-        height,
-        centerX: (bounds.left + bounds.right) / 2,
-        centerY: (bounds.top + bounds.bottom) / 2,
-        margins: { left: bounds.left, top: bounds.top, right: 1 - bounds.right, bottom: 1 - bounds.bottom },
-      },
-    },
+    reference: { id, analysisVersion, scope, pose: { frame, landmarks, worldLandmarks: worldPoses?.[0] }, composition },
   };
 }

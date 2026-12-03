@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaptureResult } from "../../../types/capture";
 import type { PoseData } from "../../../types/pose";
 import type { ReferenceSelection } from "../../../types/reference";
@@ -21,11 +21,15 @@ function cameraMessage(error: unknown) {
   return "카메라를 열지 못했습니다. 다시 시도해 주세요.";
 }
 
-export function CameraPreview({ selection, onCapture }: {
+export function CameraPreview({ selection, onModeChange, onCapture }: {
   selection: ReferenceSelection;
+  onModeChange: (mode: ReferenceSelection["mode"]) => void;
   onCapture: (result: CaptureResult) => void;
 }) {
   const [mirror, setMirror] = useState(false);
+  const [guidancePaused, setGuidancePaused] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceFailed, setVoiceFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const analysisRef = useRef<((frame: HTMLCanvasElement) => PoseData | undefined) | null>(null);
   const pendingCapture = useRef<{ controller: AbortController; automatic: boolean } | null>(null);
@@ -35,7 +39,9 @@ export function CameraPreview({ selection, onCapture }: {
   const [captureError, setCaptureError] = useState(false);
   const [cameraRequest, setCameraRequest] = useState<CameraRequest>({ facing: "environment" });
   const [status, setStatus] = useState<
-    { kind: "requesting" } | { kind: "ready"; camera: ActiveCamera; restored: boolean } | { kind: "error"; message: string }
+    { kind: "requesting" } |
+    { kind: "ready" | "awaiting-playback"; camera: ActiveCamera; restored: boolean; playbackError?: boolean } |
+    { kind: "error"; message: string }
   >({ kind: "requesting" });
 
   useEffect(() => {
@@ -96,7 +102,10 @@ export function CameraPreview({ selection, onCapture }: {
         onTrackEnded();
         return;
       }
-      setStatus({ kind: "ready", camera: opened.camera, restored: opened.restored });
+      setStatus({
+        kind: opened.awaitingPlayback ? "awaiting-playback" : "ready",
+        camera: opened.camera, restored: opened.restored,
+      });
     }).catch(error => {
       if (!controller.signal.aborted) {
         setStatus({
@@ -120,6 +129,22 @@ export function CameraPreview({ selection, onCapture }: {
   function requestAuto(enabled: boolean) {
     autoRequested.current = enabled;
     setAutoEnabled(enabled);
+  }
+
+  async function startPreview() {
+    const video = videoRef.current;
+    if (status.kind !== "awaiting-playback" || !video?.srcObject) return;
+    const stream = video.srcObject;
+    try {
+      await video.play();
+      if (video.srcObject === stream) {
+        setStatus(current => current === status ? { ...status, kind: "ready" } : current);
+      }
+    } catch {
+      setStatus(current => current === status
+        ? { ...status, playbackError: true }
+        : current);
+    }
   }
 
   function switchCamera() {
@@ -153,7 +178,7 @@ export function CameraPreview({ selection, onCapture }: {
         video, selection, mirror, signal: controller.signal, capturedAtMs,
         analyze: frame => analysisRef.current?.(frame),
         acceptFrame: autoPose ? (match, pose) =>
-          match.autoShootMatch && !!pose && isPoseStable(autoPose, pose)
+          match.autoShootMatch && !!pose && isPoseStable(autoPose, pose, selection.reference.scope?.joints)
           : undefined,
       });
       if (controller.signal.aborted) return;
@@ -173,89 +198,180 @@ export function CameraPreview({ selection, onCapture }: {
     }
   }
 
+  function leaveCamera() {
+    requestAuto(false);
+    pendingCapture.current?.controller.abort();
+    pendingCapture.current = null;
+  }
+
+  const ready = status.kind === "ready";
+  const referenceLabel = selection.relation?.label ?? "선택한 레퍼런스";
+
   return (
-    <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 px-6 py-12">
-      <h1 className="text-2xl font-semibold">카메라</h1>
-      <div style={{ position: "relative", aspectRatio: "3 / 4", overflow: "hidden", background: "#111" }} className="rounded-lg">
+    <main className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-white text-neutral-900">
+      <h1 className="sr-only">카메라</h1>
+      <header className="flex items-center justify-between px-2 pb-1 pt-[max(0.25rem,env(safe-area-inset-top))]">
+        <Link href="/" replace onNavigate={leaveCamera} aria-label="레퍼런스 라이브러리로 돌아가기" className={controlClass}>
+          <CameraIcon name="back" />
+        </Link>
+        <div className="flex items-center gap-1">
+          <button type="button" aria-label="음성 안내" aria-pressed={voiceEnabled} disabled={!ready} className={controlClass} onClick={() => {
+            const supported = !!window.speechSynthesis && typeof SpeechSynthesisUtterance === "function";
+            setVoiceFailed(!supported);
+            setVoiceEnabled(enabled => supported && !enabled);
+          }}>
+            <CameraIcon name={voiceEnabled ? "sound" : "mute"} />
+          </button>
+          <button type="button" aria-label="자동 촬영" aria-pressed={autoEnabled} disabled={!ready || capturing || guidancePaused} className={controlClass} onClick={() => requestAuto(!autoEnabled)}>
+            <CameraIcon name="timer" />
+          </button>
+          <button type="button" aria-label="시각 가이드" aria-pressed={!guidancePaused} disabled={!ready || capturing} className={controlClass} onClick={() => {
+            if (pendingCapture.current) return;
+            requestAuto(false);
+            setGuidancePaused(paused => !paused);
+          }}>
+            <CameraIcon name="guide" />
+          </button>
+        </div>
+      </header>
+      <div className="relative aspect-[3/4] overflow-hidden bg-neutral-900">
         <video
           ref={videoRef}
           aria-label="카메라 미리보기"
-          style={{ display: "block", width: "100%", height: "100%", objectFit: "cover", transform: mirror ? "scaleX(-1)" : undefined }}
+          className={`block h-full w-full object-cover ${mirror ? "-scale-x-100" : ""}`}
           muted
           autoPlay
           playsInline
         />
         {status.kind === "ready" && (
           <CameraGuide
+            key={selection.mode}
             videoRef={videoRef}
             selection={selection}
             mirror={mirror}
             analysisRef={analysisRef}
             autoEnabled={autoEnabled && !capturing}
+            paused={guidancePaused}
+            voiceEnabled={voiceEnabled}
+            onVoiceFailure={() => {
+              setVoiceEnabled(false);
+              setVoiceFailed(true);
+            }}
             onAutoCapture={pose => { void takePhoto(Date.now(), pose); }}
           />
         )}
+        {status.kind === "requesting" && (
+          <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm font-medium text-white">
+            <p role="status">{cameraRequest.previous ? "카메라를 전환하고 있습니다." : "카메라 접근을 요청하고 있습니다."}</p>
+          </div>
+        )}
+        {(status.kind === "awaiting-playback" || status.kind === "error") && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/65 px-6 text-center text-white">
+            {status.kind === "awaiting-playback" ? (
+              <>
+                {status.playbackError && <p role="alert">미리보기를 재생하지 못했습니다. 다시 시도해 주세요.</p>}
+                <button type="button" className={retryClass} onClick={() => { void startPreview(); }}>카메라 미리보기 시작</button>
+              </>
+            ) : status.kind === "error" && (
+              <>
+                <p role="alert">{status.message}</p>
+                <button type="button" className={retryClass} onClick={() => {
+                  setStatus({ kind: "requesting" });
+                  setCameraRequest(request => ({ ...request }));
+                }}>다시 시도</button>
+                {cameraRequest.previous && (
+                  <button type="button" className="min-h-11 px-3 text-sm underline" onClick={() => {
+                    setStatus({ kind: "requesting" });
+                    setCameraRequest({ facing: cameraRequest.previous?.facing ?? "environment" });
+                  }}>이전 방향 카메라 사용</button>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
-      {status.kind === "ready" && (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={capturing} onClick={switchCamera} className="rounded border px-3 py-2">
-            전·후면 전환
-          </button>
-          <button type="button" aria-pressed={mirror} disabled={capturing} onClick={() => setMirror(value => !value)} className="rounded border px-3 py-2">
-            미리보기 좌우 반전
-          </button>
-          <button type="button" disabled={capturing} onClick={() => { void takePhoto(Date.now()); }} className="rounded bg-blue-700 px-4 py-2 font-medium text-white disabled:opacity-50">
-            사진 촬영
-          </button>
-          <button
-            type="button"
-            aria-pressed={autoEnabled}
-            disabled={capturing}
-            onClick={() => requestAuto(!autoEnabled)}
-            className="rounded border px-3 py-2 aria-pressed:bg-blue-700 aria-pressed:text-white"
-          >
-            자동 촬영 {autoEnabled ? "켜짐" : "꺼짐"}
-          </button>
-        </div>
-      )}
-      {status.kind === "ready" && status.restored && (
-        <p role="status">반대 방향 카메라를 열 수 없어 이전 카메라로 돌아왔습니다.</p>
-      )}
-      {status.kind === "ready" && status.camera.facing && (
-        <p className="text-sm">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>
-      )}
-      {status.kind === "ready" && autoEnabled && !capturing && (
-        <p className="text-sm">전신을 화면 안에 두고 자세를 잠시 유지해 주세요.</p>
-      )}
-      {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}
-      {captureError && <p role="alert">사진을 만들지 못했습니다. 다시 촬영해 주세요.</p>}
-      {status.kind === "requesting" && <p role="status">{cameraRequest.previous ? "카메라를 전환하고 있습니다." : "카메라 접근을 요청하고 있습니다."}</p>}
-      {status.kind === "error" && (
-        <>
-          <p role="alert">{status.message}</p>
-          <button type="button" className="self-start rounded border px-3 py-2" onClick={() => {
-            setStatus({ kind: "requesting" });
-            setCameraRequest(request => ({ ...request }));
-          }}>
-            다시 시도
-          </button>
-          {cameraRequest.previous && (
-            <button type="button" className="self-start underline" onClick={() => {
-              setStatus({ kind: "requesting" });
-              setCameraRequest({ facing: cameraRequest.previous?.facing ?? "environment" });
-            }}>
-              이전 방향 카메라 사용
+      <section aria-label="촬영 조작" className="px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <div role="group" aria-label="촬영 모드" className="flex gap-1">
+          {([["pose", "포즈"], ["full-composition", "포즈 · 구도"]] as const).map(([mode, label]) => (
+            <button key={mode} type="button" aria-pressed={selection.mode === mode} disabled={!ready || capturing} onClick={() => {
+              if (pendingCapture.current || selection.mode === mode) return;
+              requestAuto(false);
+              onModeChange(mode);
+            }} className="min-h-11 rounded-full px-4 text-sm font-semibold text-neutral-500 aria-pressed:bg-neutral-100 aria-pressed:text-neutral-900 disabled:opacity-50">
+              {label}
             </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 pt-4">
+          <Link href="/" replace onNavigate={leaveCamera} aria-label={`레퍼런스 바꾸기 · ${referenceLabel}`} className="flex w-fit max-w-full flex-col items-center gap-1.5 text-xs font-medium text-neutral-600">
+            <ReferenceThumbnail image={selection.previewImage} />
+            레퍼런스
+          </Link>
+          <button type="button" aria-label="사진 촬영" disabled={!ready || capturing} onClick={() => { void takePhoto(Date.now()); }} className="grid size-[4.5rem] place-items-center rounded-full border-2 border-neutral-900 p-1 active:scale-95 disabled:opacity-40">
+            <span className="size-full rounded-full bg-neutral-900" aria-hidden="true" />
+          </button>
+          <div className="flex justify-end gap-0.5">
+            <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={mirror} disabled={!ready || capturing} onClick={() => setMirror(value => !value)} className={`${controlClass} flex-col gap-1 text-xs`}>
+              <CameraIcon name="mirror" />
+              미러
+            </button>
+            <button type="button" aria-label="전·후면 전환" disabled={!ready || capturing} onClick={switchCamera} className={`${controlClass} flex-col gap-1 text-xs`}>
+              <CameraIcon name="switch" />
+              전환
+            </button>
+          </div>
+        </div>
+        <div className="text-sm text-neutral-700 [&_p]:mt-2">
+          {ready && status.restored && <p role="status">반대 방향 카메라를 열 수 없어 이전 카메라로 돌아왔습니다.</p>}
+          {ready && status.camera.facing && (
+            <p className="sr-only">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>
           )}
-        </>
-      )}
-      <Link href="/" replace onNavigate={() => {
-        requestAuto(false);
-        pendingCapture.current?.controller.abort();
-        pendingCapture.current = null;
-      }} className="self-start underline">
-        레퍼런스 바꾸기
-      </Link>
+          {ready && autoEnabled && !capturing && <p>레퍼런스에 보이는 부위를 화면에 넣고 자세를 잠시 유지해 주세요.</p>}
+          {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}
+          {voiceFailed && <p role="status">음성 안내를 재생할 수 없습니다. 화면 안내를 확인해 주세요.</p>}
+          {captureError && <p role="alert">사진을 만들지 못했습니다. 다시 촬영해 주세요.</p>}
+        </div>
+      </section>
     </main>
+  );
+}
+
+const controlClass = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 aria-pressed:bg-neutral-200 aria-pressed:text-neutral-950 disabled:opacity-35";
+const retryClass = "min-h-11 rounded-full bg-white px-5 text-sm font-semibold text-neutral-900";
+
+const icons = {
+  back: <path d="m14 6-6 6 6 6" />,
+  sound: <path d="M11 5 6 9H3v6h3l5 4V5Zm4 4a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12" />,
+  mute: <path d="M11 5 6 9H3v6h3l5 4V5Zm4 5 5 5m0-5-5 5" />,
+  timer: <><circle cx="12" cy="13" r="7" /><path d="M10 2h4m-2 7v4m5-5 2-2" /></>,
+  guide: <path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3M4 16v3a1 1 0 0 0 1 1h3m12-4v3a1 1 0 0 1-1 1h-3" />,
+  mirror: <path d="M4 7v10l5-5-5-5Zm16 0v10l-5-5 5-5ZM12 3v2m0 3v2m0 4v2m0 3v2" />,
+  switch: <><path d="M6 8H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h9m4-11h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1M6 8l3-3 3 3M9 5v5m9 9-3 3m3-3-3-3" /><circle cx="12" cy="13" r="2.5" /></>,
+  reference: <><rect x="4" y="4" width="16" height="16" rx="2" /><circle cx="10" cy="9" r="1.5" /><path d="m5 17 4-4 3 3 3-4 4 5" /></>,
+} satisfies Record<string, ReactNode>;
+
+function CameraIcon({ name }: { name: keyof typeof icons }) {
+  return <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
+}
+
+function ReferenceThumbnail({ image }: { image?: ReferenceSelection["previewImage"] }) {
+  const attachImage = useCallback((node: HTMLImageElement | null) => {
+    if (!node || !image || typeof image === "string") return;
+    const url = URL.createObjectURL(image);
+    node.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
+
+  return (
+    <span className="relative grid h-[4.5rem] w-14 place-items-center overflow-hidden rounded-lg bg-neutral-100 text-neutral-500">
+      <CameraIcon name="reference" />
+      {image && (
+        // The preview can reference a private image already loaded in this browser.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={typeof image === "string" ? image : undefined} ref={attachImage} alt="" className="absolute inset-0 size-full object-cover" onError={event => {
+          event.currentTarget.hidden = true;
+        }} />
+      )}
+    </span>
   );
 }

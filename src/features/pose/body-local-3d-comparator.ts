@@ -1,6 +1,6 @@
 import type { Landmark, PoseData } from "../../types/pose";
 import type { MatchStatus } from "../../types/matching";
-import { matchPolicy, usableLandmark } from "../matching/match-policy";
+import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
 
 type Vec3 = readonly [number, number, number];
 interface BodyAxes { x: Vec3; y: Vec3; z: Vec3 }
@@ -10,7 +10,7 @@ const limbs = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 
 export function worldJoint(pose: PoseData, index: number): Vec3 | undefined {
   const image = pose.landmarks[index];
   const world: Landmark | undefined = pose.worldLandmarks?.[index];
-  if (!usableLandmark(image, 0.45) || !usableLandmark(world, 0.45) ||
+  if (!inFrame(image) || !usableLandmark(image, 0.45) || !usableLandmark(world, 0.45) ||
     world.z === undefined || !Number.isFinite(world.z)) return;
   return [world.x, world.y, world.z];
 }
@@ -48,12 +48,13 @@ function limbDirection(pose: PoseData, axes: BodyAxes, start: number, end: numbe
   return direction && [dot(direction, axes.x), dot(direction, axes.y), dot(direction, axes.z)];
 }
 
-export function compareBodyLocal3D(reference: PoseData, current: PoseData): MatchStatus {
+export function compareBodyLocal3D(reference: PoseData, current: PoseData, indices?: readonly number[]): MatchStatus {
   const targetAxes = bodyAxes(reference);
   const currentAxes = bodyAxes(current);
   if (!targetAxes || !currentAxes) return "unavailable";
 
   const errors = limbs.flatMap(([start, end]) => {
+    if (indices && (!indices.includes(start) || !indices.includes(end))) return [];
     const target = limbDirection(reference, targetAxes, start, end);
     const actual = limbDirection(current, currentAxes, start, end);
     if (!target || !actual) return [];

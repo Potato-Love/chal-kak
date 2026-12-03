@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  deleteLocalReference, listLocalReferences, putLocalReference, updateLocalReferenceAnalysis,
+  deleteLocalReference, getLocalReference, listLocalReferences, putLocalReference, updateLocalReferenceAnalysis,
 } from "../src/lib/local-storage/reference-store";
 import type { LocalReference } from "../src/types/reference";
 
@@ -31,6 +31,7 @@ it("does not restore a reference deleted on a separate connection during reanaly
   await putLocalReference(oldReference());
   const [stale] = await listLocalReferences();
   await deleteLocalReference(stale.id);
+  await expect(getLocalReference(stale.id)).resolves.toBeUndefined();
 
   const updated = await updateLocalReferenceAnalysis(stale.id, { ...stale.analysis, analysisVersion: "new" });
   expect(updated).toBe(false);

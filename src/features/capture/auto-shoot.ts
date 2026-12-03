@@ -10,18 +10,27 @@ export const autoShootPolicy = {
 
 const joints = Object.keys(bodyJointVisibility).map(Number) as (keyof typeof bodyJointVisibility)[];
 
-export function isPoseStable(before: PoseData, after: PoseData) {
+export function isPoseStable(before: PoseData, after: PoseData, indices: readonly number[] = joints) {
   const { width, height } = before.frame;
   if (width !== after.frame.width || height !== after.frame.height) return false;
-  if (!joints.every(joint => usableBodyJoint(before.landmarks, joint) && usableBodyJoint(after.landmarks, joint))) {
+  if (!indices.length || !indices.every(joint => usableBodyJoint(before.landmarks, joint as typeof joints[number]) && usableBodyJoint(after.landmarks, joint as typeof joints[number]))) {
     return false;
   }
 
-  const ys = joints.map(joint => before.landmarks[joint].y);
-  const bodyHeight = (Math.max(...ys) - Math.min(...ys)) * height;
+  const ys = indices.map(joint => before.landmarks[joint].y);
+  const xs = indices.map(joint => before.landmarks[joint].x);
+  const vertical = (Math.max(...ys) - Math.min(...ys)) * height;
+  const distance = (a: number, b: number) => Math.hypot(
+    (before.landmarks[a].x - before.landmarks[b].x) * width,
+    (before.landmarks[a].y - before.landmarks[b].y) * height,
+  );
+  const bodyHeight = indices.length === 3
+    ? distance(indices[0], indices[1]) + distance(indices[1], indices[2])
+    : indices.length === joints.length
+      ? vertical : Math.hypot(vertical, (Math.max(...xs) - Math.min(...xs)) * width);
   if (bodyHeight <= 0) return false;
 
-  return joints.every(joint => {
+  return indices.every(joint => {
     const original = before.landmarks[joint];
     const current = after.landmarks[joint];
     const distance = Math.hypot((current.x - original.x) * width, (current.y - original.y) * height);
@@ -47,13 +56,14 @@ export function advanceAutoShoot(
   window: StableWindow | null,
   pose: PoseData | undefined,
   sampledAt: number,
+  indices?: readonly number[],
 ): AutoShootStep {
   if (!pose) return { window: null, countdown: null, shouldCapture: false };
   if (window && sampledAt <= window.sampledAt) {
     return { window: null, countdown: null, shouldCapture: false };
   }
   if (!window || sampledAt - window.sampledAt >= autoShootPolicy.maxSampleGapMs ||
-      !isPoseStable(window.anchor, pose) || !isPoseStable(window.previous, pose)) {
+      !isPoseStable(window.anchor, pose, indices) || !isPoseStable(window.previous, pose, indices)) {
     return {
       window: { startedAt: sampledAt, sampledAt, anchor: pose, previous: pose },
       countdown: null,

@@ -7,6 +7,11 @@ const maxPixels = 32_000_000;
 const maxDimension = 8192;
 const minDimension = 256;
 const outputSide = 1600;
+const fileExtensions: Record<string, readonly string[]> = {
+  "image/jpeg": ["jpg", "jpeg"],
+  "image/png": ["png"],
+  "image/webp": ["webp"],
+};
 
 function signatureMatches(bytes: Uint8Array, type: string) {
   if (type === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -18,10 +23,13 @@ function signatureMatches(bytes: Uint8Array, type: string) {
   return false;
 }
 
-export async function validateReferenceFile(file: Pick<File, "type" | "size" | "slice">) {
+export async function validateReferenceFile(file: Pick<File, "name" | "type" | "size" | "slice">) {
   if (!file.size || file.size > maxInputBytes) return "12MB 이하의 사진을 선택해 주세요.";
+  const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
   const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  if (!signatureMatches(head, file.type)) return "JPEG, PNG 또는 WebP 사진을 선택해 주세요.";
+  if (!signatureMatches(head, file.type) || !extension || !fileExtensions[file.type]?.includes(extension)) {
+    return "파일 확장자와 형식이 일치하는 JPEG, PNG 또는 WebP 사진을 선택해 주세요.";
+  }
 }
 
 async function normalizeImage(file: File): Promise<{ image: Blob } | { error: string }> {

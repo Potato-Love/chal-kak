@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canOpenCaptureSession,
   createCaptureSession,
   reduceCaptureSession,
 } from "../src/features/session/capture-session";
@@ -67,12 +68,15 @@ describe("capture session", () => {
   });
 
   it("preserves the reference and mode on retake and rejects the previous result", () => {
-    const ready = startCapture();
+    const selected = { ...selection, previewImage: new Blob(["reference"], { type: "image/jpeg" }) };
+    const ready = reduceCaptureSession(createCaptureSession(), { type: "select", selection: selected });
     const previous = capture(ready.attemptId).action;
     const review = reduceCaptureSession(ready, previous);
     const retake = reduceCaptureSession(review, { type: "retake" });
 
-    expect(retake).toEqual({ phase: "ready", attemptId: ready.attemptId + 1, selection });
+    expect(retake).toEqual({ phase: "ready", attemptId: ready.attemptId + 1, selection: selected });
+    if (retake.phase !== "ready") throw new Error("Expected Camera after retake");
+    expect(retake.selection.previewImage).toBe(selected.previewImage);
     expect(reduceCaptureSession(retake, previous)).toBe(retake);
     expect(reduceCaptureSession(retake, capture(retake.attemptId).action).phase).toBe("review");
   });
@@ -111,5 +115,46 @@ describe("capture session", () => {
       selection: { ...selection, mode: "pose" },
     });
     expect(reduceCaptureSession(ready, capture(ready.attemptId).action)).toBe(ready);
+  });
+
+  it("restricts signed-in sessions to their owner and preserves guest Review conversion", () => {
+    const ready = reduceCaptureSession(createCaptureSession(), { type: "select", selection, ownerId: "a" });
+    const review = reduceCaptureSession(ready, capture(ready.attemptId).action);
+    expect(canOpenCaptureSession(ready, "b")).toBe(false);
+    expect(canOpenCaptureSession(review)).toBe(false);
+    expect(canOpenCaptureSession(review, "a")).toBe(true);
+    expect(canOpenCaptureSession(reduceCaptureSession(review, { type: "retake" }), "b")).toBe(false);
+    const guest = startCapture();
+    const guestReview = reduceCaptureSession(guest, capture(guest.attemptId).action);
+    expect(canOpenCaptureSession(guestReview, "a")).toBe(false);
+    const claim = { type: "claim-guest-review", attemptId: guest.attemptId, ownerId: "a" } as const;
+    expect(reduceCaptureSession(guestReview, claim)).toBe(guestReview);
+    const pending = reduceCaptureSession(guestReview, { type: "begin-guest-review-sign-in", attemptId: guest.attemptId });
+    expect(canOpenCaptureSession(pending, "a")).toBe(false);
+    const claimed = reduceCaptureSession(pending, claim);
+    expect(canOpenCaptureSession(claimed, "a")).toBe(true);
+    expect(canOpenCaptureSession(claimed, "b")).toBe(false);
+  });
+
+  it.each([new Blob([], { type: "image/jpeg" }), new Blob(["photo"], { type: "text/plain" })])(
+    "rejects an invalid photo at the session boundary",
+    photo => {
+      const ready = startCapture();
+      const { action } = capture(ready.attemptId);
+      expect(reduceCaptureSession(ready, { ...action, result: { ...action.result, photo } })).toBe(ready);
+    },
+  );
+
+  it("changes the mode without replacing the reference and carries it into retakes", () => {
+    const ready = startCapture();
+    const changed = reduceCaptureSession(ready, { type: "change-mode", mode: "pose" });
+    expect(changed).toMatchObject({ selection: { reference: selection.reference, mode: "pose" } });
+    const { action } = capture(changed.attemptId);
+    const review = reduceCaptureSession(changed, { ...action, result: {
+      ...action.result, snapshot: { ...action.result.snapshot, mode: "pose" },
+    } });
+    expect(reduceCaptureSession(review, { type: "retake" })).toMatchObject({
+      phase: "ready", selection: { reference: selection.reference, mode: "pose" },
+    });
   });
 });

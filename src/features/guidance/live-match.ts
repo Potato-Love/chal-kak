@@ -2,37 +2,62 @@ import type { CaptureMode } from "../../types/capture";
 import type { PoseData } from "../../types/pose";
 import type { ReferenceData } from "../../types/reference";
 import { hasClippedHeadOrFeet, matchComposition, projectLandmarks, subjectComposition } from "../composition/composition-matcher";
-import { assessmentStatus, requiredMatchStatus } from "../matching/match-policy";
-import { matchPose } from "../pose/pose-matcher";
+import { assessmentStatus, bodyJointVisibility, inFrame, requiredMatchStatus, singleLimbLandmark, usableLandmark } from "../matching/match-policy";
+import { matchPose, poseAngles } from "../pose/pose-matcher";
 
 export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | undefined, mode: CaptureMode) {
+  const scope = reference.scope;
+  const single = scope?.kind === "single-limb";
   const targetPoints = projectLandmarks(reference.pose, "contain");
-  const targetBounds = subjectComposition(targetPoints);
   const currentPoints = current ? projectLandmarks(current, "cover") : [];
-  const clippedHeadOrFeet = hasClippedHeadOrFeet(currentPoints);
-  const currentBounds = subjectComposition(currentPoints);
-  const poseAssessment = current ? matchPose(reference.pose, current) : { status: "unavailable" as const };
-  const compositionAssessment = matchComposition(targetBounds, clippedHeadOrFeet ? undefined : currentBounds);
+  const clipped = scope?.joints.filter(index => currentPoints[index] && !inFrame(currentPoints[index])) ?? [];
+  const missing = scope?.joints.filter(index => {
+    const point = currentPoints[index];
+    return !inFrame(point) || !(scope.strictJoints?.includes(index)
+      ? singleLimbLandmark(point)
+      : usableLandmark(point, bodyJointVisibility[index as keyof typeof bodyJointVisibility]));
+  }) ?? [];
+  const clippedHeadOrFeet = (!scope || scope.kind === "full") && hasClippedHeadOrFeet(currentPoints);
+  const targetBounds = subjectComposition(targetPoints, scope?.anchors, single);
+  const currentBounds = missing.length ? undefined : subjectComposition(currentPoints, scope?.anchors, single);
+  const poseGuideTarget = scope?.kind === "full" ? subjectComposition(targetPoints, scope.joints) : targetBounds;
+  const poseGuideCurrent = scope?.kind === "full" && !missing.length ? subjectComposition(currentPoints, scope.joints) : currentBounds;
+  const poseAssessment = current && !missing.length
+    ? matchPose(reference.pose, current, scope) : { status: "unavailable" as const };
+  const chain = single ? poseAngles.find(([name]) => name === scope.angles[0]) : undefined;
+  const limbSize = (points: typeof targetPoints) => {
+    if (!chain) return undefined;
+    const [, a, b, c] = chain;
+    if (!points[a] || !points[b] || !points[c]) return undefined;
+    const length = (from: number, to: number) => Math.hypot(
+      (points[to].x - points[from].x) * 0.75, points[to].y - points[from].y,
+    );
+    return length(a, b) + length(b, c);
+  };
+  const targetSize = limbSize(targetPoints);
+  const currentSize = limbSize(currentPoints);
+  const compositionAssessment = matchComposition(targetBounds, clippedHeadOrFeet ? undefined : currentBounds,
+    targetSize !== undefined && currentSize !== undefined ? targetSize - currentSize : undefined);
   const pose = assessmentStatus(poseAssessment);
   const composition = assessmentStatus(compositionAssessment);
   const status = requiredMatchStatus(mode, pose, composition);
 
   // In pose mode the target follows the subject's position and scale in the preview.
-  const points = mode === "pose" && currentBounds && targetBounds
+  const points = mode === "pose" && poseGuideCurrent && poseGuideTarget
     ? targetPoints.map(point => {
         if (!point) return point;
-        const scale = currentBounds.height / targetBounds.height;
+        const scale = (currentSize ?? poseGuideCurrent.height) / (targetSize ?? poseGuideTarget.height);
         return {
           ...point,
-          x: currentBounds.centerX + (point.x - targetBounds.centerX) * scale,
-          y: currentBounds.centerY + (point.y - targetBounds.centerY) * scale,
+          x: poseGuideCurrent.centerX + (point.x - poseGuideTarget.centerX) * scale,
+          y: poseGuideCurrent.centerY + (point.y - poseGuideTarget.centerY) * scale,
         };
       })
     : targetPoints;
 
   return {
     pose, composition, poseAssessment, compositionAssessment, points, targetBounds, currentBounds, clippedHeadOrFeet,
-    status,
-    autoShootMatch: status === "matched" && !!currentBounds && !clippedHeadOrFeet,
+    status, scope, missing, clipped,
+    autoShootMatch: status === "matched" && (!!scope || !!currentBounds) && !clippedHeadOrFeet,
   };
 }

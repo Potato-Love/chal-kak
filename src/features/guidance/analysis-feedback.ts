@@ -23,6 +23,14 @@ export function getAnalysisFeedback(
   match: ReturnType<typeof evaluateLiveMatch>,
   requireFraming: boolean,
 ) {
+  if (match.scope && match.scope.kind !== "full") {
+    if (!current) return "인물을 찾지 못했습니다. 레퍼런스에서 보이는 부위를 화면에 넣어 주세요.";
+    if (match.clipped.length) return `${describeJoints(match.clipped as (keyof typeof jointNames)[])} 부위를 화면에 넣어 주세요.`;
+    if (match.missing.length) return `${describeJoints(match.missing as (keyof typeof jointNames)[])} 부위가 잘 보이지 않습니다. 가림이나 조명을 확인해 주세요.`;
+    if (requireFraming && !match.currentBounds) return "비교할 부위가 화면에 잘 보이도록 위치를 조정해 주세요.";
+    if (match.pose === "unavailable") return "관절 각도를 확인할 수 없습니다. 자세를 조금 바꿔 주세요.";
+    return;
+  }
   if (!current) return "인물을 찾지 못했습니다. 카메라에 전신이 보이게 서 주세요.";
   const missingFraming = requireFraming && (!match.currentBounds || match.clippedHeadOrFeet);
   if (match.pose !== "unavailable" && !missingFraming) {

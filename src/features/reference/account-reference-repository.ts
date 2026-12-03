@@ -1,5 +1,6 @@
 import { getSupabaseBrowserClient } from "../../lib/supabase/browser";
 import type { LocalReference } from "../../types/reference";
+import { deleteOwnedReferenceImage } from "./delete-owned-reference-image";
 
 export interface AccountReference {
   object_id: string;
@@ -49,6 +50,5 @@ export async function downloadAccountReference(ownerId: string, name: string, si
 }
 
 export async function deleteAccountReference(ownerId: string, name: string) {
-  const { error } = await bucket().remove([`${ownerId}/${name}`]);
-  if (error) throw error;
+  await deleteOwnedReferenceImage(ownerId, "personal-references", name);
 }

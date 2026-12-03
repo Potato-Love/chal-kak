@@ -1,15 +1,19 @@
-import Link from "next/link";
 import { Suspense } from "react";
-import { AccountPanel } from "@/features/auth/components/account-panel";
+import { AccountPanel, AccountSkeleton } from "@/features/auth/components/account-panel";
+import { LibraryBottomNav } from "@/features/reference/components/library-bottom-nav";
 
 export default function LoginPage() {
   return (
-    <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 px-6 py-12">
-      <h1 className="text-2xl font-semibold">계정</h1>
-      <Suspense fallback={<p role="status">계정 화면을 불러오고 있습니다.</p>}>
-        <AccountPanel />
-      </Suspense>
-      <Link href="/" className="self-start underline">레퍼런스 라이브러리</Link>
-    </main>
+    <div className="flex h-dvh flex-col bg-white text-neutral-950 scheme-light">
+      <main className="mx-auto min-h-0 w-full max-w-lg flex-1 overflow-y-auto px-[7.5%] pt-[max(clamp(2rem,9dvh,4.5rem),env(safe-area-inset-top))] pb-8 sm:px-9">
+        <h1 className="text-xl leading-tight font-semibold">마이페이지</h1>
+        <div className="mt-8">
+          <Suspense fallback={<AccountSkeleton />}>
+            <AccountPanel />
+          </Suspense>
+        </div>
+      </main>
+      <LibraryBottomNav tab="account" />
+    </div>
   );
 }

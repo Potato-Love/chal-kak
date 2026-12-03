@@ -24,7 +24,10 @@ function compositionCues(match: LiveMatch, mirror: boolean): GuidanceAction[] {
   const width = (target.width - current.width) / (2 * toleranceX);
   const height = (target.height - current.height) / (2 * toleranceY);
 
-  const resize = Math.abs(width) >= Math.abs(height) ? width : height;
+  const limbSize = match.compositionAssessment.status === "available"
+    ? match.compositionAssessment.result.limbSizeDelta : undefined;
+  const resize = limbSize === undefined
+    ? (Math.abs(width) >= Math.abs(height) ? width : height) : limbSize / toleranceY;
   const cue = { actor: "photographer", priority: "composition" } as const;
   const shift = (direction: string, ratio: number) => ({
     ratio: Math.abs(ratio),

@@ -1,13 +1,14 @@
 import type { MatchAssessment, PoseMatchResult } from "../../types/matching";
+import type { ReferenceScope } from "../../types/reference";
 import type { PoseData } from "../../types/pose";
 import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility } from "../matching/match-policy";
 
-const joints = [
+export const poseAngles = [
   ["leftElbow", 11, 13, 15], ["rightElbow", 12, 14, 16],
   ["leftHip", 11, 23, 25], ["rightHip", 12, 24, 26],
   ["leftKnee", 23, 25, 27], ["rightKnee", 24, 26, 28],
 ] as const;
-const segments = [
+export const poseSegments = [
   ["leftUpperArm", 11, 13], ["leftForearm", 13, 15],
   ["rightUpperArm", 12, 14], ["rightForearm", 14, 16],
   ["leftThigh", 23, 25], ["leftLowerLeg", 25, 27],
@@ -36,12 +37,13 @@ function jointAngle(pose: PoseData, a: Joint, b: Joint, c: Joint) {
   return first === null || second === null ? null : angleDifference(first, second);
 }
 
-export function matchPose(reference: PoseData, current: PoseData): MatchAssessment<PoseMatchResult> {
+export function matchPose(reference: PoseData, current: PoseData, scope?: ReferenceScope): MatchAssessment<PoseMatchResult> {
   const jointErrors: Record<string, number> = {};
   const segmentErrors: Record<string, number> = {};
   let matched = true;
 
-  for (const [name, a, b, c] of joints) {
+  for (const [name, a, b, c] of poseAngles) {
+    if (scope && !scope.angles.includes(name)) continue;
     const target = jointAngle(reference, a, b, c);
     const actual = jointAngle(current, a, b, c);
     if (target === null || actual === null) return { status: "unavailable" };
@@ -50,12 +52,14 @@ export function matchPose(reference: PoseData, current: PoseData): MatchAssessme
     if (jointErrors[name] > tolerance) matched = false;
   }
 
-  for (const [name, a, b] of segments) {
+  for (const [name, a, b] of poseSegments) {
+    if (scope && !scope.segments.includes(name)) continue;
     const target = direction(reference, a, b);
     const actual = direction(current, a, b);
     if (target === null || actual === null) return { status: "unavailable" };
     segmentErrors[name] = angleDifference(actual, target);
     if (segmentErrors[name] > matchPolicy.segmentDegrees) matched = false;
   }
+  if (!Object.keys(jointErrors).length) return { status: "unavailable" };
   return { status: "available", result: { matched, jointErrors, segmentErrors } };
 }

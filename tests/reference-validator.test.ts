@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { evaluateLiveMatch } from "../src/features/guidance/live-match";
 import { validateReference } from "../src/features/reference/reference-validator";
 import type { Landmark } from "../src/types/pose";
 
@@ -32,27 +33,41 @@ describe("reference validator", () => {
     expect(result.reference.composition.margins.bottom).toBeCloseTo(0.14);
   });
 
+  it("keeps the reliable head boundary in a full-reference composition", () => {
+    const base = pose();
+    const result = validateReference("full", "test", { width: 300, height: 400 }, [base]);
+    if (!result.ok) throw new Error(result.message);
+    const shiftedHead = pose();
+    shiftedHead[0] = { ...base[0], y: 0.20 };
+    const current = { frame: { width: 300, height: 400 }, landmarks: shiftedHead };
+    expect(evaluateLiveMatch(result.reference, current, "pose").status).toBe("matched");
+    expect(evaluateLiveMatch(result.reference, current, "full-composition").status).toBe("not-matched");
+  });
+
   it("distinguishes a missing person from multiple people", () => {
     expect(validate([])).toMatchObject({ ok: false, reason: "noPerson" });
     expect(validate([pose(), pose()])).toMatchObject({ ok: false, reason: "multiplePeople" });
   });
 
-  it("rejects cropped and low-confidence required joints", () => {
+  it("excludes cropped and low-confidence joints without losing usable angles", () => {
     const cropped = pose();
     cropped[27] = { ...cropped[27], y: 1.02 };
-    expect(validate([cropped])).toMatchObject({ ok: false, reason: "cropped" });
+    expect(validate([cropped])).toMatchObject({ ok: true, reference: { scope: { kind: "partial" } } });
 
     const obscured = pose();
     obscured[11] = { ...obscured[11], visibility: 0.2 };
-    expect(validate([obscured])).toMatchObject({ ok: false, reason: "lowConfidence" });
+    expect(validate([obscured])).toMatchObject({ ok: true, reference: { scope: { kind: "partial" } } });
   });
 
-  it("rejects a small subject and a collapsed limb", () => {
+  it("rejects a small subject and omits a collapsed comparison", () => {
     const small = pose().map(joint => ({ x: 0.4 + joint.x / 5, y: 0.4 + joint.y / 5 }));
     expect(validate([small])).toMatchObject({ ok: false, reason: "tooSmall" });
 
     const collapsed = pose();
     collapsed[15] = collapsed[13];
-    expect(validate([collapsed])).toMatchObject({ ok: false, reason: "invalidGeometry" });
+    const result = validate([collapsed]);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.reference.scope?.angles).not.toContain("leftElbow");
+    expect(result.reference.scope?.segments).not.toContain("leftForearm");
   });
 });
