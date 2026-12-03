@@ -1,7 +1,7 @@
 import "server-only";
 
 import { resolve } from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import type { Landmark } from "../../types/pose";
 
 const runtimeOrigin = "http://publication-validator.invalid";
@@ -92,6 +92,8 @@ export async function detectPublicationImagePose(image: Uint8Array, signal: Abor
   deadline.addEventListener("abort", closeBrowser, { once: true });
 
   try {
+    const { chromium } = await import("playwright-core");
+    deadline.throwIfAborted();
     // Keep storage credentials out of the image decoder's process environment.
     const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SystemRoot"].map(name =>
       [name, process.env[name]]).filter((entry): entry is [string, string] => typeof entry[1] === "string"));

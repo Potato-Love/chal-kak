@@ -12,6 +12,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/mediapipe/*": ["./node_modules/@mediapipe/tasks-vision/wasm/*"],
     "/api/references/validate-publication": [
+      "./node_modules/playwright-core/**/*",
       "./node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
       "./node_modules/@mediapipe/tasks-vision/wasm/*",
       "./public/models/pose_landmarker_full.task",
