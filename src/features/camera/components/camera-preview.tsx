@@ -27,6 +27,21 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
   onCapture: (result: CaptureResult) => void;
 }) {
   const [mirror, setMirror] = useState(false);
+  const [autoRejected, setAutoRejected] = useState(false);
+  const rejectionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    function resetNotice() {
+      clearTimeout(rejectionTimer.current);
+      setAutoRejected(false);
+    }
+    window.addEventListener("pagehide", resetNotice);
+    document.addEventListener("visibilitychange", resetNotice);
+    return () => {
+      clearTimeout(rejectionTimer.current);
+      window.removeEventListener("pagehide", resetNotice);
+      document.removeEventListener("visibilitychange", resetNotice);
+    };
+  }, []);
   const [guidancePaused, setGuidancePaused] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceFailed, setVoiceFailed] = useState(false);
@@ -127,6 +142,10 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
   }, [cameraRequest]);
 
   function requestAuto(enabled: boolean) {
+    if (!enabled) {
+      clearTimeout(rejectionTimer.current);
+      setAutoRejected(false);
+    }
     autoRequested.current = enabled;
     setAutoEnabled(enabled);
   }
@@ -169,6 +188,7 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
     }
 
     if (!autoPose) requestAuto(false);
+    else setAutoRejected(false);
     const controller = new AbortController();
     pendingCapture.current = { controller, automatic: !!autoPose };
     setCapturing(true);
@@ -188,6 +208,11 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
       }
       pendingCapture.current = null;
       setCapturing(false);
+      if (autoPose && autoRequested.current) {
+        setAutoRejected(true);
+        clearTimeout(rejectionTimer.current);
+        rejectionTimer.current = setTimeout(() => setAutoRejected(false), 1_800);
+      }
     } catch {
       if (!controller.signal.aborted) {
         pendingCapture.current = null;
@@ -253,6 +278,8 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
             autoEnabled={autoEnabled && !capturing}
             paused={guidancePaused}
             voiceEnabled={voiceEnabled}
+            capturing={capturing}
+            autoRejected={autoRejected}
             onVoiceFailure={() => {
               setVoiceEnabled(false);
               setVoiceFailed(true);

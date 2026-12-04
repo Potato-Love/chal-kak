@@ -60,3 +60,15 @@ export function compareOrientation(
     angleDelta(expectedHead.tilt, actualHead.tilt) <= matchPolicy.headTiltDegrees ? "matched" : "not-matched";
   return { torso, head: headMatch };
 }
+
+
+export function headPitchCorrection(reference?: FaceDirection, current?: FaceDirection): "chin-up" | "chin-down" | undefined {
+  if (!reference || !current) return;
+  const pitch = reference.pitchProxy - current.pitchProxy;
+  const yaw = Math.abs(reference.yawProxy - current.yawProxy);
+  const roll = angleDelta(reference.rollDegrees, current.rollDegrees);
+  // Tilt and side turn change the 2D pitch proxy. Coach pitch only when they agree.
+  if (![pitch, yaw, roll].every(Number.isFinite) || yaw > matchPolicy.faceYawRatio || roll > matchPolicy.faceRollDegrees ||
+    Math.abs(pitch) <= matchPolicy.facePitchRatio) return;
+  return pitch > 0 ? "chin-down" : "chin-up";
+}

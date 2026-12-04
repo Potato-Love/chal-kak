@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGuidanceCandidates, type GuidanceAction } from "../src/features/guidance/guidance-engine";
-import { advanceOneCue } from "../src/features/guidance/one-cue-controller";
+import { advanceOneCue, oneCuePolicy } from "../src/features/guidance/one-cue-controller";
 import { evaluateLiveMatch } from "../src/features/guidance/live-match";
 import { subjectComposition } from "../src/features/composition/composition-matcher";
 import type { Landmark, PoseData } from "../src/types/pose";
@@ -53,8 +53,8 @@ describe("Guidance Engine", () => {
     const input = frame({ ...source, landmarks });
     const candidates = buildGuidanceCandidates(input);
     expect(candidates[0]).toMatchObject({ priority: "composition", text: expect.stringContaining("왼쪽") });
-    expect(candidates.some(cue => cue.priority === "pose")).toBe(true);
-    expect(candidates.slice(-2).map(cue => cue.key)).toEqual(["direction:torso", "direction:head"]);
+    expect(candidates.every(cue => cue.priority === "composition")).toBe(true);
+    expect(candidates[0].actor).toBe("subject");
 
     const scored = {
       ...input, mode: "pose" as const, requireFraming: false,
@@ -85,7 +85,7 @@ describe("Guidance Engine", () => {
     const scaled = { ...pose, landmarks: pose.landmarks.map(joint => ({
       ...joint, x: 0.5 + (joint.x - 0.5) * 0.7, y: 0.49 + (joint.y - 0.49) * 0.7,
     })) };
-    expect(buildGuidanceCandidates(frame(scaled))[0].text).toContain("더 크게");
+    expect(buildGuidanceCandidates(frame(scaled))[0].text).toContain("가까이");
 
     const compound = { ...pose, landmarks: pose.landmarks.map(joint => ({
       ...joint, x: 0.508 + (joint.x - 0.5) * 1.25, y: joint.y,
@@ -111,45 +111,118 @@ describe("One Cue stabilization", () => {
   const first = cue("left-arm");
   const second = cue("right-arm");
 
-  it("settles a candidate for 300ms and keeps an eligible cue for 900ms", () => {
-    let state = advanceOneCue(undefined, [first, second], 0);
-    state = advanceOneCue(state, [first, second], 299);
-    expect(state.active).toBeUndefined();
-    state = advanceOneCue(state, [first, second], 300);
+  it("settles a candidate and holds it through small differences in candidate score", () => {
+    const a = { ...first, score: 2 };
+    const b = { ...second, score: 2.1 };
+    let state = advanceOneCue(undefined, [a], 0);
+    state = advanceOneCue(state, [a], 480);
+    expect(state.active?.action).toBe(a);
+    for (let at = 680; at <= 2280; at += 200) state = advanceOneCue(state, [b, a], at);
+    expect(state.active?.action).toBe(a);
+    const worse = { ...b, score: 3 };
+    expect(advanceOneCue(state, [worse, a], 2480).active?.action).toBe(worse);
+  });
+
+  it("keeps a resolved cue on screen briefly but immediately marks it ineligible for speech", () => {
+    let state = advanceOneCue(undefined, [first], 0);
+    state = advanceOneCue(state, [first], 480);
+    state = advanceOneCue(state, [], 510);
     expect(state.active?.action).toBe(first);
-    for (const time of [500, 700, 900, 1100, 1199]) {
-      state = advanceOneCue(state, [second, first], time);
-      expect(state.active?.action).toBe(first);
+    expect(state.eligible).toBe(false);
+    state = advanceOneCue(state, [], 800);
+    expect(advanceOneCue(state, [], 510 + oneCuePolicy.releaseMs).active).toBeUndefined();
+  });
+
+  it("requires the opposite cue to persist for longer", () => {
+    const left = { ...first, oppositeKey: second.key };
+    let state = advanceOneCue(undefined, [left], 0);
+    state = advanceOneCue(state, [left], 480);
+    for (const time of [500, 750, 1000, 1250, 1399]) {
+      state = advanceOneCue(state, [second], time);
+      expect(state.active?.action.key).not.toBe(second.key);
     }
-    expect(advanceOneCue(state, [second, first], 1200).active?.action).toBe(second);
+    expect(advanceOneCue(state, [second], 1400).active?.action).toBe(second);
   });
 
-  it("rejects flickering candidates and clears a resolved cue immediately", () => {
-    let state = advanceOneCue(undefined, [first], 0);
-    state = advanceOneCue(state, [second], 100);
-    state = advanceOneCue(state, [first], 200);
-    state = advanceOneCue(state, [first], 499);
-    expect(state.active).toBeUndefined();
-    state = advanceOneCue(state, [first], 500);
-    expect(advanceOneCue(state, [second], 501).active).toBeUndefined();
-    expect(advanceOneCue(state, [], 510).active).toBeUndefined();
+  it("separates continuous loss of person from a genuine sample gap", () => {
+    const blocking = { ...cue("lost-person", "blocking"), personMissing: true };
+    let state = advanceOneCue(undefined, [blocking], 0);
+    for (const time of [250, 500, 750, 1000]) {
+      state = advanceOneCue(state, [blocking], time);
+      expect(state.active).toBeUndefined();
+    }
+    expect(advanceOneCue(state, [blocking], 1099).active).toBeUndefined();
+    expect(advanceOneCue(state, [blocking], 1100).active?.action).toBe(blocking);
+    expect(advanceOneCue(state, [blocking], 1500).active).toBeUndefined();
+    expect(advanceOneCue(state, [first], 999)).toBe(state);
+  });
+});
+
+describe("actionable guidance from 2D measurements", () => {
+  const anglePose = (a: number, b: number, indices: [number, number, number], visibility = 0.9): PoseData => {
+    const [start, center, end] = indices;
+    const landmarks: Landmark[] = [];
+    const endpoint = (degrees: number) => ({
+      x: 0.5 + Math.cos(degrees * Math.PI / 180) * 60 / 300,
+      y: 0.5 + Math.sin(degrees * Math.PI / 180) * 60 / 400,
+      visibility,
+    });
+    landmarks[start] = endpoint(a);
+    landmarks[center] = { x: 0.5, y: 0.5, visibility };
+    landmarks[end] = endpoint(b);
+    return { frame: { width: 300, height: 400 }, landmarks };
+  };
+  const assess = (target: PoseData, pose: PoseData, scope: NonNullable<ReferenceData["scope"]>, mirror = false) => {
+    const scoped = { ...reference, pose: target, scope, composition: reference.composition };
+    const match = evaluateLiveMatch(scoped, pose, "pose");
+    return { match, actions: buildGuidanceCandidates({
+      mode: "pose", pose, match, mirror, requireFraming: false,
+      orientation: { torso: "not-matched", head: "not-matched" },
+    }) };
+  };
+  const armScope = {
+    kind: "single-limb", angles: ["leftElbow"], segments: ["leftUpperArm", "leftForearm"],
+    joints: [11, 13, 15], anchors: [11, 13, 15],
+  } as const;
+
+  it.each([
+    ["leftElbow", [11, 13, 15], ["leftUpperArm", "leftForearm"], "왼팔"],
+    ["rightKnee", [24, 26, 28], ["rightThigh", "rightLowerLeg"], "오른쪽 무릎"],
+  ] as const)("distinguishes equal bend and extension errors for %s and suppresses related segments", (angle, ids, segments, label) => {
+    const joints: [number, number, number] = [...ids];
+    const scope = { ...armScope, angles: [angle], joints, anchors: joints, segments };
+    const target = anglePose(180, 90, joints);
+    const bend = assess(target, anglePose(180, 60, joints), scope);
+    const extend = assess(target, anglePose(180, 120, joints), scope);
+    expect(bend.actions.map(action => action.text)).toEqual([`${label}을 조금 더 굽혀 주세요.`]);
+    expect(extend.actions.map(action => action.text)).toEqual([`${label}을 조금 펴 주세요.`]);
+    expect(bend.match.poseAssessment).toMatchObject({ result: { jointErrors: { [angle]: 30 }, measurements: { joints: { [angle]: { deltaDegrees: -30 } } } } });
+    expect(extend.match.poseAssessment).toMatchObject({ result: { jointErrors: { [angle]: 30 }, measurements: { joints: { [angle]: { deltaDegrees: 30 } } } } });
   });
 
-  it("settles a blocking issue in 200ms without repeating a stale correction", () => {
-    const blocking = cue("lost-person", "blocking");
-    let state = advanceOneCue(undefined, [first], 0);
-    state = advanceOneCue(state, [first], 300);
-    state = advanceOneCue(state, [blocking], 350);
-    expect(state.active).toBeUndefined();
-    state = advanceOneCue(state, [blocking], 549);
-    expect(state.active).toBeUndefined();
-    expect(advanceOneCue(state, [blocking], 550).active?.action).toBe(blocking);
+  it("guides the endpoint up or down, and mirrors horizontal instructions only", () => {
+    const ids: [number, number, number] = [11, 13, 15];
+    const scope = { ...armScope, segments: ["leftForearm"] };
+    const target = anglePose(180, 0, ids);
+    expect(assess(target, anglePose(210, 30, ids), scope).actions[0].text).toContain("올려");
+    expect(assess(target, anglePose(150, -30, ids), scope).actions[0].text).toContain("내려");
+    const raised = anglePose(180, 90, ids);
+    const turned = anglePose(210, 120, ids);
+    expect(assess(raised, turned, scope).actions[0].text).toContain("오른쪽");
+    expect(assess(raised, turned, scope, true).actions[0].text).toContain("왼쪽");
+    expect(assess(raised, raised, scope).actions).toEqual([]);
   });
 
-  it("does not carry stability across a frame gap or accept an out-of-order sample", () => {
-    let state = advanceOneCue(undefined, [first], 0);
-    state = advanceOneCue(state, [first], 300);
-    expect(advanceOneCue(state, [second], 299)).toBe(state);
-    expect(advanceOneCue(state, [first], 800).active).toBeUndefined();
+  it("uses general guidance when the accepted depth-free measurement has low confidence", () => {
+    const ids: [number, number, number] = [11, 13, 15];
+    const target = anglePose(180, 90, ids);
+    const scope = { ...armScope, kind: "partial" as const };
+    expect(assess(target, anglePose(180, 60, ids, 0.46), scope).actions[0].text).toContain("각도를 레퍼런스");
+  });
+
+  it("directs the camera up when the subject should appear lower", () => {
+    const original = sample();
+    const high = { ...original, landmarks: original.landmarks.map(point => ({ ...point, y: point.y - .12 })) };
+    expect(buildGuidanceCandidates(frame(high))[0]).toMatchObject({ actor: "photographer", key: "composition:camera-up" });
   });
 });

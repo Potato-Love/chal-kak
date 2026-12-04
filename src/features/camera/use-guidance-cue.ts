@@ -7,7 +7,7 @@ import { advanceOneCue, oneCuePolicy, type OneCueState } from "../guidance/one-c
 export function useGuidanceCue(suspended: boolean, mirror: boolean) {
   const progress = useRef<OneCueState | undefined>(undefined);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [display, setDisplay] = useState<{ action: GuidanceAction; mirror: boolean }>();
+  const [display, setDisplay] = useState<{ action: GuidanceAction; mirror: boolean; eligible: boolean }>();
 
   const reset = useCallback(() => {
     clearTimeout(expiry.current);
@@ -35,12 +35,15 @@ export function useGuidanceCue(suspended: boolean, mirror: boolean) {
     const next = advanceOneCue(progress.current, candidates, sampledAt);
     progress.current = next;
     const action = next.active?.action;
+    const eligible = !!next.eligible;
     setDisplay(previous => action
-      ? previous?.action === action && previous.mirror === mirror ? previous : { action, mirror }
+      ? previous?.action.key === action.key && previous.action.text === action.text &&
+        previous.mirror === mirror && previous.eligible === eligible ? previous : { action, mirror, eligible }
       : undefined);
     clearTimeout(expiry.current);
     if (next.active || next.pending) expiry.current = setTimeout(reset, remaining);
   }
 
-  return { cue: !suspended && display?.mirror === mirror ? display.action : undefined, sample, reset };
+  const cue = !suspended && display?.mirror === mirror ? display : undefined;
+  return { cue: cue?.action, voiceCue: cue?.eligible ? cue.action : undefined, sample, reset };
 }

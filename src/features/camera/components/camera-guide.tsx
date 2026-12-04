@@ -6,11 +6,12 @@ import type { MatchStatus } from "../../../types/matching";
 import type { PoseData } from "../../../types/pose";
 import { guideFrame, poseInOutputFrame } from "../../composition/composition-matcher";
 import { evaluateLiveMatch } from "../../guidance/live-match";
+import { captureVoiceCue } from "../../guidance/capture-feedback";
 import { buildGuidanceCandidates } from "../../guidance/guidance-engine";
 import { usableLandmark } from "../../matching/match-policy";
 import { poseAngles, poseSegments } from "../../pose/pose-matcher";
 import { faceSubject } from "../../orientation/face-direction";
-import { compareOrientation } from "../../orientation/orientation-analyzer";
+import { compareOrientation, headPitchCorrection } from "../../orientation/orientation-analyzer";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
 import { useGuidanceCue } from "../use-guidance-cue";
@@ -42,6 +43,8 @@ interface GuideProps {
   autoEnabled: boolean;
   paused: boolean;
   voiceEnabled: boolean;
+  capturing: boolean;
+  autoRejected: boolean;
   onVoiceFailure: () => void;
   onAutoCapture: (pose: PoseData) => void;
 }
@@ -58,13 +61,12 @@ export function CameraGuide(props: GuideProps) {
 }
 
 function CameraGuideAttempt({
-  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, onVoiceFailure, onAutoCapture, onRetry,
+  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, capturing, autoRejected, onVoiceFailure, onAutoCapture, onRetry,
 }: GuideProps & { onRetry: () => void }) {
   const { mode, reference } = selection;
   const compositionMode = mode === "full-composition";
-  const { countdown, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, reference.scope?.joints);
-  const guidance = useGuidanceCue(countdown !== null || paused, mirror);
-  useVoiceGuidance(voiceEnabled ? guidance.cue?.text : undefined, onVoiceFailure);
+  const { countdown, feedback, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, reference.scope?.joints);
+  const guidance = useGuidanceCue(countdown !== null || paused || capturing, mirror);
   const { result: live, analyze } = useLivePose(videoRef, !!reference.faceDirection, sample => {
     if (!sample) {
       guidance.reset();
@@ -74,17 +76,28 @@ function CameraGuideAttempt({
     const { pose, face, sampledAt } = sample;
     const match = evaluateLiveMatch(reference, pose, mode);
     observe(match.autoShootMatch ? pose : undefined, sampledAt);
-    if (paused || countdown !== null) return;
+    if (paused || capturing || countdown !== null) return;
     const visiblePose = poseInOutputFrame(pose);
+    const currentFace = visiblePose && faceSubject(visiblePose) ? face : undefined;
     guidance.sample(buildGuidanceCandidates({
       pose, match, mode, mirror, requireFraming: compositionMode || autoEnabled,
-      orientation: compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: visiblePose && faceSubject(visiblePose) ? face : undefined }),
+      orientation: {
+        ...compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: currentFace }),
+        headCorrection: headPitchCorrection(reference.faceDirection, currentFace),
+      },
     }), sampledAt);
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
-  if (paused) return null;
   const current = live.phase === "tracking" ? live.pose : undefined;
   const match = evaluateLiveMatch(reference, current, mode);
+  const eligibleMatch = autoEnabled ? match.autoShootMatch : match.status === "matched";
+  const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, feedback, autoRejected);
+  const correction = guidance.voiceCue;
+  const speechCue = statusCue?.interrupt ? statusCue : correction
+    ? { key: correction.key, text: correction.text, interrupt: correction.priority === "blocking", repeat: correction.priority !== "blocking" }
+    : statusCue;
+  useVoiceGuidance(voiceEnabled && !paused && !capturing, speechCue, onVoiceFailure, mirror);
+  if (paused) return null;
   const { width, height } = guideFrame;
   const { points, targetBounds } = match;
   const scope = reference.scope;
@@ -92,7 +105,7 @@ function CameraGuideAttempt({
     ...poseSegments.filter(([key]) => scope.segments.includes(key)).map(([, a, b]) => [a, b]),
     ...poseAngles.filter(([key]) => scope.angles.includes(key)).flatMap(([, a, b, c]) => [[a, b], [b, c]]),
   ] : connections;
-  const highlighted = guidance.cue && cueJoints[guidance.cue.key];
+  const highlighted = guidance.cue?.part ? cueJoints[guidance.cue.part] : undefined;
   const color = highlighted || match.pose === "matched" ? "#6ee7a5" : "#facc62";
 
   return (

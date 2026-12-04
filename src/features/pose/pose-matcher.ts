@@ -1,4 +1,4 @@
-import type { MatchAssessment, PoseMatchResult } from "../../types/matching";
+import type { MatchAssessment, PoseMatchResult, PoseMeasurement, SegmentMeasurement } from "../../types/matching";
 import type { ReferenceScope } from "../../types/reference";
 import type { PoseData } from "../../types/pose";
 import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility } from "../matching/match-policy";
@@ -15,8 +15,8 @@ export const poseSegments = [
   ["rightThigh", 24, 26], ["rightLowerLeg", 26, 28],
 ] as const;
 
-function angleDifference(a: number, b: number) {
-  return Math.abs(((a - b + 540) % 360) - 180);
+function signedAngleDifference(a: number, b: number) {
+  return ((a - b + 540) % 360) - 180;
 }
 
 type Joint = keyof typeof bodyJointVisibility;
@@ -27,19 +27,25 @@ function direction(pose: PoseData, from: Joint, to: Joint) {
   const b = pose.landmarks[to];
   const x = (b.x - a.x) * pose.frame.width;
   const y = (b.y - a.y) * pose.frame.height;
-  if (!Number.isFinite(x) || !Number.isFinite(y) || Math.hypot(x, y) < 0.01) return null;
-  return Math.atan2(y, x) * 180 / Math.PI;
+  const length = Math.hypot(x, y);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || length < 0.01) return null;
+  return { degrees: Math.atan2(y, x) * 180 / Math.PI, unit: { x: x / length, y: y / length } };
 }
 
 function jointAngle(pose: PoseData, a: Joint, b: Joint, c: Joint) {
   const first = direction(pose, b, a);
   const second = direction(pose, b, c);
-  return first === null || second === null ? null : angleDifference(first, second);
+  return first === null || second === null ? null : Math.abs(signedAngleDifference(first.degrees, second.degrees));
 }
 
 export function matchPose(reference: PoseData, current: PoseData, scope?: ReferenceScope): MatchAssessment<PoseMatchResult> {
   const jointErrors: Record<string, number> = {};
   const segmentErrors: Record<string, number> = {};
+  const joints: Record<string, PoseMeasurement> = {};
+  const segments: Record<string, SegmentMeasurement> = {};
+  const confidence = (...indices: Joint[]) => Math.min(...indices.flatMap(index =>
+    [reference.landmarks[index], current.landmarks[index]].flatMap(point =>
+      [point.visibility ?? 0, point.presence ?? 1])));
   let matched = true;
 
   for (const [name, a, b, c] of poseAngles) {
@@ -47,7 +53,9 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
     const target = jointAngle(reference, a, b, c);
     const actual = jointAngle(current, a, b, c);
     if (target === null || actual === null) return { status: "unavailable" };
-    jointErrors[name] = Math.abs(actual - target);
+    const deltaDegrees = target - actual;
+    jointErrors[name] = Math.abs(deltaDegrees);
+    joints[name] = { targetDegrees: target, currentDegrees: actual, deltaDegrees, confidence: confidence(a, b, c) };
     const tolerance = jointAngleTolerance(name);
     if (jointErrors[name] > tolerance) matched = false;
   }
@@ -57,9 +65,14 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
     const target = direction(reference, a, b);
     const actual = direction(current, a, b);
     if (target === null || actual === null) return { status: "unavailable" };
-    segmentErrors[name] = angleDifference(actual, target);
+    const deltaDegrees = signedAngleDifference(target.degrees, actual.degrees);
+    segmentErrors[name] = Math.abs(deltaDegrees);
+    segments[name] = {
+      targetDegrees: target.degrees, currentDegrees: actual.degrees, deltaDegrees,
+      targetDirection: target.unit, currentDirection: actual.unit, confidence: confidence(a, b),
+    };
     if (segmentErrors[name] > matchPolicy.segmentDegrees) matched = false;
   }
   if (!Object.keys(jointErrors).length) return { status: "unavailable" };
-  return { status: "available", result: { matched, jointErrors, segmentErrors } };
+  return { status: "available", result: { matched, jointErrors, segmentErrors, measurements: { joints, segments } } };
 }

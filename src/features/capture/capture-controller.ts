@@ -81,7 +81,13 @@ export async function capturePhoto({
     status,
     scope: match.scope,
     missingJoints: match.missing,
-    pose: poseAssessment,
+    pose: poseAssessment.status === "available" ? {
+      status: "available", result: {
+        matched: poseAssessment.result.matched,
+        jointErrors: poseAssessment.result.jointErrors,
+        segmentErrors: poseAssessment.result.segmentErrors,
+      },
+    } : poseAssessment,
     composition: mode === "full-composition" ? compositionAssessment : undefined,
   });
   const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
