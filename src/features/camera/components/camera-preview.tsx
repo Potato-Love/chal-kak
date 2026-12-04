@@ -6,6 +6,7 @@ import type { CaptureResult } from "../../../types/capture";
 import type { PoseData } from "../../../types/pose";
 import type { ReferenceSelection } from "../../../types/reference";
 import { canCapture, capturePhoto } from "../../capture/capture-controller";
+import { useVoiceGuidance } from "../../guidance/voice-guidance";
 import { isPoseStable } from "../../capture/auto-shoot";
 import { CameraGuide } from "./camera-guide";
 import { openCameraPreview, type ActiveCamera, type CameraRequest } from "../camera-controller";
@@ -43,8 +44,7 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
     };
   }, []);
   const [guidancePaused, setGuidancePaused] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [voiceFailed, setVoiceFailed] = useState(false);
+  const voice = useVoiceGuidance();
   const videoRef = useRef<HTMLVideoElement>(null);
   const analysisRef = useRef<((frame: HTMLCanvasElement) => PoseData | undefined) | null>(null);
   const pendingCapture = useRef<{ controller: AbortController; automatic: boolean } | null>(null);
@@ -240,12 +240,9 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
           <CameraIcon name="back" />
         </Link>
         <div className="flex items-center gap-1">
-          <button type="button" aria-label="음성 안내" aria-pressed={voiceEnabled} disabled={!ready} className={controlClass} onClick={() => {
-            const supported = !!window.speechSynthesis && typeof SpeechSynthesisUtterance === "function";
-            setVoiceFailed(!supported);
-            setVoiceEnabled(enabled => supported && !enabled);
-          }}>
-            <CameraIcon name={voiceEnabled ? "sound" : "mute"} />
+          <button type="button" aria-label="음성 안내" aria-pressed={voice.enabled}
+            disabled={capturing} className={controlClass} onClick={voice.toggle}>
+            <CameraIcon name={voice.enabled ? "sound" : "mute"} />
           </button>
           <button type="button" aria-label="자동 촬영" aria-pressed={autoEnabled} disabled={!ready || capturing || guidancePaused} className={controlClass} onClick={() => requestAuto(!autoEnabled)}>
             <CameraIcon name="timer" />
@@ -277,13 +274,11 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
             analysisRef={analysisRef}
             autoEnabled={autoEnabled && !capturing}
             paused={guidancePaused}
-            voiceEnabled={voiceEnabled}
+            voiceEnabled={voice.enabled}
+            updateVoice={voice.update}
+            stopVoice={voice.stop}
             capturing={capturing}
             autoRejected={autoRejected}
-            onVoiceFailure={() => {
-              setVoiceEnabled(false);
-              setVoiceFailed(true);
-            }}
             onAutoCapture={pose => { void takePhoto(Date.now(), pose); }}
           />
         )}
@@ -355,7 +350,7 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
           )}
           {ready && autoEnabled && !capturing && <p>레퍼런스에 보이는 부위를 화면에 넣고 자세를 잠시 유지해 주세요.</p>}
           {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}
-          {voiceFailed && <p role="status">음성 안내를 재생할 수 없습니다. 화면 안내를 확인해 주세요.</p>}
+          {voice.failed && <p role="status">음성 안내를 재생할 수 없습니다. 음성 버튼을 다시 누르거나 화면 안내를 확인해 주세요.</p>}
           {captureError && <p role="alert">사진을 만들지 못했습니다. 다시 촬영해 주세요.</p>}
         </div>
       </section>

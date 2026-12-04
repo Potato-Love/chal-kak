@@ -1,6 +1,6 @@
 "use client";
 
-import { useImperativeHandle, useState, type RefObject } from "react";
+import { useEffect, useImperativeHandle, useState, type RefObject } from "react";
 import type { ReferenceSelection } from "../../../types/reference";
 import type { MatchStatus } from "../../../types/matching";
 import type { PoseData } from "../../../types/pose";
@@ -15,7 +15,7 @@ import { compareOrientation, headPitchCorrection } from "../../orientation/orien
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
 import { useGuidanceCue } from "../use-guidance-cue";
-import { useVoiceGuidance } from "../../guidance/voice-guidance";
+import type { VoiceCue } from "../../guidance/voice-controller";
 
 const connections = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
@@ -45,7 +45,8 @@ interface GuideProps {
   voiceEnabled: boolean;
   capturing: boolean;
   autoRejected: boolean;
-  onVoiceFailure: () => void;
+  updateVoice: (cue?: VoiceCue) => void;
+  stopVoice: () => void;
   onAutoCapture: (pose: PoseData) => void;
 }
 
@@ -61,7 +62,7 @@ export function CameraGuide(props: GuideProps) {
 }
 
 function CameraGuideAttempt({
-  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, capturing, autoRejected, onVoiceFailure, onAutoCapture, onRetry,
+  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, capturing, autoRejected, updateVoice, stopVoice, onAutoCapture, onRetry,
 }: GuideProps & { onRetry: () => void }) {
   const { mode, reference } = selection;
   const compositionMode = mode === "full-composition";
@@ -96,7 +97,12 @@ function CameraGuideAttempt({
   const speechCue = statusCue?.interrupt ? statusCue : correction
     ? { key: correction.key, text: correction.text, interrupt: correction.priority === "blocking", repeat: correction.priority !== "blocking" }
     : statusCue;
-  useVoiceGuidance(voiceEnabled && !paused && !capturing, speechCue, onVoiceFailure, mirror);
+  useEffect(() => stopVoice, [stopVoice, mirror]);
+  const { key, text, interrupt, repeat } = speechCue ?? {};
+  useEffect(() => {
+    if (paused || capturing) stopVoice();
+    else if (voiceEnabled) updateVoice(key && text ? { key, text, interrupt, repeat } : undefined);
+  }, [voiceEnabled, paused, capturing, key, text, interrupt, repeat, updateVoice, stopVoice]);
   if (paused) return null;
   const { width, height } = guideFrame;
   const { points, targetBounds } = match;
