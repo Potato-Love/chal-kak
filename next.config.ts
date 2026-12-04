@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
   } : {}),
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["playwright-core", "@vercel/sandbox"],
+  serverExternalPackages: ["playwright-core"],
   outputFileTracingIncludes: {
     "/mediapipe/*": ["./node_modules/@mediapipe/tasks-vision/wasm/*"],
     "/api/references/validate-publication": [
