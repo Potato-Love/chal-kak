@@ -108,9 +108,19 @@ Supabase에서 이메일 인증이 완료된 테스트 계정으로 **계정** �
 
 **등록 UI 테스트:** **저장된 레퍼런스 → 내 사진 등록**에서 비교할 관절이 선명한 JPEG, PNG, WebP를 선택하세요. 전신과 상반신을 비롯해 어깨·팔꿈치·손목 또는 골반·무릎·발목이 보이는 단일 팔다리 사진도 사용할 수 있습니다. 검증된 사진은 비회원이면 브라우저에, 회원이면 `supabase/migrations/20261129100000_personal_references.sql`이 적용된 계정의 비공개 저장소에 자동 저장됩니다. 회원은 **내 계정의 레퍼런스**에서 저장된 사진을 다시 선택할 수 있습니다.
 
-**게시 전 검증 테스트:** 서버 환경에 `CHALKAK_VALIDATION_CHROMIUM_PATH`를 샌드박스 실행이 가능한 Chromium 실행 파일의 절대 경로로 설정한 뒤 서버를 재시작합니다. 회원이 저장한 계정 레퍼런스 또는 촬영 사진에서 **레퍼런스 검증**을 실행하면 서버에서 원본과 포즈를 검증합니다. 검증만으로 사진의 공개 상태는 바뀌지 않습니다.
+**로컬 게시 전 검증:** 서버 환경에 `CHALKAK_VALIDATION_CHROMIUM_PATH`를 샌드박스 실행이 가능한 Chromium 실행 파일의 절대 경로로 설정한 뒤 서버를 재시작합니다. 회원이 저장한 레퍼런스 또는 촬영 사진에서 **레퍼런스 검증**을 실행하면 서버가 원본과 포즈를 확인합니다. 공개 여부는 명시적 게시 동작으로 결정됩니다.
 
-**개발용 게시·철회 테스트:** 공개 카탈로그와 게시·저장 관계 마이그레이션이 모두 적용된 개발용 DB를 연결합니다. 서버에 `SUPABASE_SECRET_KEY`와 `CHALKAK_DEV_PUBLICATION_PROJECT_URL`(개발용 프로젝트 URL)을 설정하고, `NEXT_PUBLIC_CHALKAK_DEV_PUBLICATION=1`로 빌드합니다. 사진 카드의 게시 버튼은 원본을 서버에서 다시 검증한 뒤 공개하고, 철회하면 다른 사용자의 공개 이미지 접근과 저장 목록이 갱신됩니다. 공개 동의·신고 절차가 확정될 때까지 운영 환경에서는 이 플래그를 설정하지 않습니다.
+**개발용 게시·철회 테스트:** 공개 카탈로그와 게시·저장 관계 마이그레이션이 모두 적용된 개발용 DB를 연결합니다. 서버에 `SUPABASE_SECRET_KEY`와 `CHALKAK_DEV_PUBLICATION_PROJECT_URL`(개발용 프로젝트 URL)을 설정하고, `NEXT_PUBLIC_CHALKAK_DEV_PUBLICATION=1`로 빌드합니다. 사진 카드의 게시 버튼은 원본을 서버에서 다시 검증한 뒤 공개하고, 철회하면 다른 사용자의 공개 이미지 접근과 저장 목록이 갱신됩니다. 운영 환경은 아래 Sandbox 검증을 마친 뒤 동일한 플래그로 활성화합니다.
+
+**Vercel에서 게시 검증:** Vercel CLI를 같은 프로젝트에 연결하고, SDK가 사용할 OIDC 설정을 별도 로컬 파일로 내려받습니다. `npm ci`를 실행한 뒤 다음 명령으로 검증 환경을 한 번 준비합니다. 스크립트는 격리된 Chromium에서 기본 레퍼런스의 MediaPipe 추론이 성공한 경우에만 스냅샷 ID를 출력합니다.
+
+```bash
+umask 077
+vercel env pull .env.vercel-sandbox
+node --env-file=.env.vercel-sandbox scripts/create-publication-snapshot.mjs
+```
+
+스냅샷 ID를 배포 환경의 서버 전용 `CHALKAK_PUBLICATION_SANDBOX_SNAPSHOT`에 저장하고 재배포합니다. 게시·철회 테스트에 사용하는 환경에는 위 Supabase 설정과 빌드 플래그도 지정합니다. 배포 서버는 검증 요청마다 짧게 실행되는 새 Sandbox에 JPEG 한 장만 보내며 Supabase 키와 사용자 토큰은 서버에 유지합니다. 스냅샷에는 Chromium과 분석 자산만 저장합니다. 기본 스냅샷은 마지막 사용 후 30일이 지나면 만료됩니다. 게시와 별도 검증 요청은 각각 Sandbox 사용량을 소비합니다. 공개 이미지 조회, 상태 확인, 철회에는 Sandbox를 실행하지 않습니다. Playwright, MediaPipe 또는 모델을 업데이트하면 스냅샷을 다시 생성하고 교체가 확인된 뒤 이전 스냅샷을 삭제합니다. Sandbox 사용량은 [Vercel 요금 안내](https://vercel.com/pricing)에서 확인할 수 있습니다.
 
 ### 검사 및 빌드
 

@@ -8,11 +8,12 @@ const nextConfig: NextConfig = {
   } : {}),
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["playwright-core"],
+  serverExternalPackages: ["playwright-core", "@vercel/sandbox"],
   outputFileTracingIncludes: {
     "/mediapipe/*": ["./node_modules/@mediapipe/tasks-vision/wasm/*"],
     "/api/references/validate-publication": [
       "./node_modules/playwright-core/**/*",
+      "./src/lib/mediapipe/publication-browser.mjs",
       "./node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
       "./node_modules/@mediapipe/tasks-vision/wasm/*",
       "./public/models/pose_landmarker_full.task",

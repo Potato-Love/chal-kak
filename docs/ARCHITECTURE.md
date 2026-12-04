@@ -71,7 +71,7 @@ flowchart TB
 | PD | 분석, 매칭, 행동 선택, 촬영 정책, 서비스 규칙 | `PoseDetector`, `PoseMatcher`, `CompositionMatcher`, `OrientationAnalyzer`, `MatchPolicy`, `GuidanceEngine`, `OneCueController`, `CaptureController`, `PostCaptureDiagnosis`, `ReferenceResolver`, `ReferencePublication`, `ReferenceUsageManager` |
 | DM | 로컬/원격 데이터 저장 및 조회 | `LocalReferenceRepository`, `ReferenceRepository`, `PhotoRepository`, `PublicReferenceRepository`, `SavedReferenceRepository`, Supabase Adapter |
 
-HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. 실시간 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다. 게시 전 검증은 저장된 정지 사진 한 장에 한해 예외로 둔다. Next.js 서버가 회원 권한으로 비공개 원본을 읽고, 격리된 Chromium에서 기존 MediaPipe 포즈 검증을 실행한다. 검증에 사용한 사진과 랜드마크는 별도로 보관하지 않는다.
+HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. 실시간 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다. 게시 전 검증은 저장된 정지 사진 한 장에 한해 예외로 둔다. Next.js 서버가 회원 권한으로 비공개 원본을 읽고, 격리된 Chromium에서 기존 MediaPipe 포즈 검증을 실행한다. Vercel 배포에서는 요청마다 외부 통신을 차단한 비영속 Sandbox를 만들고 검증할 JPEG 한 장을 전달한다. Supabase 키와 사용자 토큰은 Next.js 서버에 남는다. 검증에 사용한 사진과 랜드마크는 별도로 보관하지 않는다. Sandbox 실패 시 게시를 확정하지 않으며 공개 조회·상태 확인·철회는 계속 수행할 수 있다.
 
 ## 5. 디렉터리 및 모듈 경계
 
