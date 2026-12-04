@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capturePhoto } from "../src/features/capture/capture-controller";
+import { canCapture, capturePhoto } from "../src/features/capture/capture-controller";
 import { validateReference } from "../src/features/reference/reference-validator";
 import { diagnoseCapture } from "../src/features/capture/post-capture-diagnosis";
 import { getImageFaceLandmarker } from "../src/lib/mediapipe/face-landmarker";
@@ -205,4 +205,12 @@ describe("review diagnosis", () => {
       ...snapshot, status: "unavailable", pose: { status: "unavailable" }, composition: { status: "unavailable" },
     })).toEqual({ pose: "분석 불가", composition: "분석 불가", tip: undefined });
   });
+});
+
+
+it("rejects paused and ended video even when a frame is still available", () => {
+  const video = { readyState: 2, videoWidth: 300, videoHeight: 400, paused: false, ended: false };
+  expect(canCapture(video as HTMLVideoElement)).toBe(true);
+  expect(canCapture({ ...video, paused: true } as HTMLVideoElement)).toBe(false);
+  expect(canCapture({ ...video, ended: true } as HTMLVideoElement)).toBe(false);
 });

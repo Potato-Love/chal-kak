@@ -7,10 +7,10 @@ import { downloadPhoto } from "../../gallery/photo-repository";
 import { defaultReferences } from "../default-references";
 import { loadPublicReference, publicReferenceImageUrl } from "../public-reference-repository";
 import { analyzeReference, analyzeReferenceBlob } from "../reference-analysis";
-import { listReferenceRelations } from "../reference-relations";
+import { listReferenceRelationPage } from "../reference-relations";
 import type { ChooseReference, ReferenceCandidate } from "./user-references";
 
-type Relation = Awaited<ReturnType<typeof listReferenceRelations>>[number];
+type Relation = Awaited<ReturnType<typeof listReferenceRelationPage>>["items"][number];
 
 function referenceCandidate(item: Relation, ownerId?: string): ReferenceCandidate | undefined {
   if (item.key.startsWith("builtin:")) {
@@ -44,37 +44,43 @@ export function SavedReferenceRelations({ ownerId, disabled, choose }: {
   disabled: boolean;
   choose: ChooseReference;
 }) {
-  const [items, setItems] = useState<Relation[] | "error">();
-  const [revision, setRevision] = useState(0);
+  const [items, setItems] = useState<Relation[]>([]);
+  const [request, setRequest] = useState({ offset: 0 });
+  const [next, setNext] = useState<number>();
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
 
   useEffect(() => {
-    let active = true;
-    void listReferenceRelations(ownerId).then(result => {
-      if (active) setItems(result);
+    const controller = new AbortController();
+    void listReferenceRelationPage(ownerId, request.offset, controller.signal, true).then(page => {
+      if (controller.signal.aborted) return;
+      setItems(page.items);
+      setNext(page.next);
+      setStatus("ready");
     }).catch(() => {
-      if (active) setItems("error");
+      if (!controller.signal.aborted) setStatus("error");
     });
-    return () => { active = false; };
-  }, [ownerId, revision]);
+    return () => controller.abort();
+  }, [ownerId, request]);
 
-  if (items === undefined) return <PhotoGridSkeleton label="저장 및 이용 목록 불러오는 중" />;
-  if (items === "error") {
-    return (
-      <section aria-label="저장 및 이용 목록" className="flex flex-col gap-2">
-        <p role="alert">저장 및 이용 목록을 불러오지 못했습니다.</p>
-        <button type="button" className="min-h-11 self-start underline" onClick={() => {
-          setItems(undefined);
-          setRevision(value => value + 1);
-        }}>다시 시도</button>
-      </section>
-    );
+  function requestPage(offset: number) {
+    if (offset === 0) setItems([]);
+    setStatus("loading");
+    setRequest({ offset });
   }
+
+  useEffect(() => {
+    function refresh() {
+      if (!document.hidden) requestPage(0);
+    }
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
 
   const entries = items.flatMap(item => {
     const candidate = referenceCandidate(item, ownerId);
     return candidate ? [{ item, candidate }] : [];
   });
-  if (!entries.length) return null;
+  if (!entries.length && status === "ready" && next === undefined) return null;
 
   return (
     <section aria-label="저장 및 이용 목록" className="flex flex-col gap-3">
@@ -88,6 +94,18 @@ export function SavedReferenceRelations({ ownerId, disabled, choose }: {
           </li>
         ))}
       </ul>
+      {status === "loading" && <PhotoGridSkeleton label="저장 및 이용 목록 불러오는 중" />}
+      {status === "error" && (
+        <div className="flex flex-col items-start gap-2">
+          <p role="alert">저장 및 이용 목록을 불러오지 못했습니다.</p>
+          <button type="button" disabled={disabled} className="min-h-11 underline"
+            onClick={() => requestPage(request.offset)}>다시 시도</button>
+        </div>
+      )}
+      {status === "ready" && next !== undefined && (
+        <button type="button" disabled={disabled} className="min-h-11 self-center underline"
+          onClick={() => requestPage(next)}>저장 및 이용 목록 더 보기</button>
+      )}
     </section>
   );
 }

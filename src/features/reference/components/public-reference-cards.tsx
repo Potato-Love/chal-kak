@@ -21,7 +21,7 @@ export function PublicReferenceCards({ disabled, choose }: { disabled: boolean; 
     void listPublicReferences(request.before, controller.signal).then(page => {
       if (controller.signal.aborted) return;
       setEntries(current => {
-        const byId = new Map(current.map(entry => [entry.id, entry]));
+        const byId = new Map(request.before === null ? [] : current.map(entry => [entry.id, entry] as const));
         for (const entry of page.entries) byId.set(entry.id, entry);
         return [...byId.values()];
       });
@@ -34,9 +34,19 @@ export function PublicReferenceCards({ disabled, choose }: { disabled: boolean; 
   }, [request]);
 
   function requestPage(before: string | null) {
+    if (before === null) setEntries([]);
     setStatus("loading");
     setRequest({ before });
   }
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    function refresh() {
+      if (!document.hidden) requestPage(null);
+    }
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
 
   return (
     <section aria-label="공개 레퍼런스 목록" className="flex flex-col gap-4">

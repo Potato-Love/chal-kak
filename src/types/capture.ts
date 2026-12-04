@@ -4,6 +4,7 @@ import type {
   MatchStatus,
   PoseMatchResult,
 } from "./matching";
+import type { FaceAxis, FaceAxisComparison, FaceComparisonSettings, FaceComparisonStatus, FaceEyeState } from "./face";
 import type { ReferenceScope } from "./reference";
 import type { CaptureDiagnostics } from "./capture-diagnostics";
 
@@ -25,6 +26,15 @@ export interface MatchSnapshot {
     readonly segmentErrors?: PoseMatchResult["segmentErrors"];
   }>;
   readonly composition?: MatchAssessment<Readonly<CompositionMatchResult>>;
+  readonly face?: {
+    readonly kind: "body" | "hybrid" | "face-only";
+    readonly settings: FaceComparisonSettings;
+    readonly axes: Readonly<Partial<Record<FaceAxis, FaceAxisComparison>>>;
+    readonly direction: FaceComparisonStatus;
+    readonly eyes: FaceComparisonStatus;
+    readonly targetEyes?: FaceEyeState;
+    readonly currentEyes?: FaceEyeState;
+  };
   readonly diagnostics?: CaptureDiagnostics;
 }
 

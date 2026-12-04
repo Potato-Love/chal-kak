@@ -1,9 +1,9 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  listReferenceRelations, recordReferenceUsage, setReferenceBookmark,
+  listReferenceRelationPage, listReferenceRelations, recordReferenceUsage, setReferenceBookmark,
 } from "../src/features/reference/reference-relations";
-import { readGuestReferenceRelations } from "../src/lib/local-storage/guest-reference-relations";
+import { readGuestReferenceRelations, updateGuestReferenceRelation } from "../src/lib/local-storage/guest-reference-relations";
 
 const builtin = { key: "builtin:pose-practice", label: "전신 연습 사진" };
 const publicPhoto = {
@@ -62,4 +62,42 @@ it("does not let a delayed write for an old publication replace the current gues
   finishOldRequest(new Response(null, { status: 200 }));
   await expect(staleWrite).rejects.toThrow("Reference publication changed");
   expect(await listReferenceRelations()).toEqual([{ ...current, bookmarkedAt: expect.any(Number) }]);
+});
+
+it("checks one guest page at a time and advances past revoked records", async () => {
+  const fetchImage = vi.fn(async () => new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", fetchImage);
+  const photos = Array.from({ length: 13 }, (_, index) => ({
+    ...publicPhoto,
+    key: `public:photo-${index}`,
+  }));
+  await Promise.all(photos.map((photo, index) => recordReferenceUsage(photo, index + 1)));
+
+  fetchImage.mockClear();
+  fetchImage.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const first = await listReferenceRelationPage();
+  expect(fetchImage).toHaveBeenCalledTimes(12);
+  expect(first.items).toHaveLength(11);
+  expect(first.next).toBe(11);
+
+  const second = await listReferenceRelationPage(undefined, first.next);
+  expect(second).toEqual({ items: [{ ...photos[0], lastUsedAt: 1 }], next: undefined });
+  expect(fetchImage).toHaveBeenCalledTimes(13);
+});
+
+it("refreshes the visible prefix when a relation disappears between page requests", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 200 })));
+  const photos = Array.from({ length: 13 }, (_, index) => ({
+    ...publicPhoto,
+    key: `public:page-${index}`,
+  }));
+  await Promise.all(photos.map((photo, index) => recordReferenceUsage(photo, index + 1)));
+
+  const first = await listReferenceRelationPage(undefined, 0, undefined, true);
+  expect(first.items).toHaveLength(12);
+  await updateGuestReferenceRelation(photos[12], () => undefined);
+
+  const second = await listReferenceRelationPage(undefined, first.next, undefined, true);
+  expect(second.items.map(item => item.key)).toEqual(photos.slice(0, 12).reverse().map(photo => photo.key));
+  expect(second.next).toBeUndefined();
 });

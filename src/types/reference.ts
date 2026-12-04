@@ -1,3 +1,4 @@
+import type { FaceComparisonSettings, FaceSample } from "./face";
 import type { CaptureMode } from "./capture";
 import type { CompositionData, FaceDirection, PoseData } from "./pose";
 
@@ -10,7 +11,16 @@ export interface ReferenceScope {
   readonly strictJoints?: readonly number[];
 }
 
+export interface FrameAnalysis {
+  readonly pose?: PoseData;
+  readonly face?: FaceSample;
+  readonly faceSampledAt?: number;
+  readonly multipleSubjects?: boolean;
+}
+
 export interface ReferenceData {
+  readonly kind?: "body" | "hybrid" | "face-only";
+  readonly face?: FaceSample;
   readonly id: string;
   readonly analysisVersion: string;
   readonly scope?: ReferenceScope;
@@ -39,6 +49,7 @@ export interface ReferenceRelation extends ReferenceRelationTarget {
 export interface ReferenceSelection {
   readonly reference: ReferenceData;
   readonly mode: CaptureMode;
+  readonly faceSettings?: FaceComparisonSettings;
   readonly selectedAtMs: number;
   readonly relation?: ReferenceRelationTarget;
   /** In-memory image used by the Camera reference thumbnail. */

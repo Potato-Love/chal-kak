@@ -56,6 +56,7 @@ export default function ReviewPage() {
 
   if (session.phase !== "review") return null;
   const { result } = session;
+  const { face } = result.snapshot;
   const diagnosis = diagnoseCapture(result.snapshot);
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-5 bg-white px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-neutral-950 scheme-light">
@@ -67,13 +68,17 @@ export default function ReviewPage() {
 
       <section aria-label="촬영 당시 판정" className="space-y-3">
         <dl className="flex flex-wrap gap-2 text-sm">
-          <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
+          {face?.kind !== "face-only" && <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
             <dt className="text-neutral-600">자세</dt>
             <dd className="font-medium">{diagnosis.pose}</dd>
-          </div>
+          </div>}
+          {face && <>
+            <FaceAssessment label="얼굴 방향" status={face.direction} />
+            <FaceAssessment label="눈 상태" status={face.eyes} />
+          </>}
           {diagnosis.composition && (
             <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
-              <dt className="text-neutral-600">구도</dt>
+              <dt className="text-neutral-600">{face?.kind === "face-only" ? "얼굴 구도" : "구도"}</dt>
               <dd className="font-medium">{diagnosis.composition}</dd>
             </div>
           )}
@@ -116,5 +121,21 @@ export default function ReviewPage() {
         </div>
       </footer>
     </main>
+  );
+}
+const faceStatusLabels = {
+  matched: "일치",
+  "not-matched": "불일치",
+  unavailable: "분석 불가",
+  excluded: "비교 대상 아님",
+  disabled: "비교 해제됨",
+} as const;
+
+function FaceAssessment({ label, status }: { label: string; status: keyof typeof faceStatusLabels }) {
+  return (
+    <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
+      <dt className="text-neutral-600">{label}</dt>
+      <dd className="font-medium">{faceStatusLabels[status]}</dd>
+    </div>
   );
 }

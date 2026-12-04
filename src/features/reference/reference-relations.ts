@@ -24,7 +24,7 @@ async function accountClient(ownerId: string) {
   return { client, authorization: `Bearer ${session.access_token}` };
 }
 
-async function guestAccess(target: ReferenceRelationTarget): Promise<"allowed" | "missing" | "unavailable"> {
+async function guestAccess(target: ReferenceRelationTarget, signal?: AbortSignal): Promise<"allowed" | "missing" | "unavailable"> {
   if (target.key.startsWith("builtin:")) {
     return defaultReferences.some(entry => entry.id === target.key.slice(8)) ? "allowed" : "missing";
   }
@@ -35,8 +35,9 @@ async function guestAccess(target: ReferenceRelationTarget): Promise<"allowed" |
     if (!target.key.startsWith("public:") || !target.revision) return "missing";
     const id = target.key.slice(7);
     const url = publicReferenceImageUrl({ id, revision: target.revision, label: target.label, cursor: id });
+    const timeout = AbortSignal.timeout(5000);
     const response = await fetch(url, {
-      method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(5000),
+      method: "HEAD", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     return response.ok ? "allowed" : response.status === 404 ? "missing" : "unavailable";
   } catch {
@@ -48,37 +49,56 @@ async function pruneGuestRelation(target: ReferenceRelationTarget) {
   await updateGuestReferenceRelation(target, current => current?.revision === target.revision ? undefined : current);
 }
 
-export async function listReferenceRelations(ownerId?: string): Promise<ReferenceRelation[]> {
+const relationPageSize = 12;
+
+export async function listReferenceRelationPage(ownerId?: string, offset = 0, signal?: AbortSignal, fromStart = false) {
   if (ownerId) {
     const { client, authorization } = await accountClient(ownerId);
-    const rows = new Map<string, AccountRelation>();
-    const pageSize = 100;
-    for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await client.rpc("list_saved_reference_relations")
-        .setHeader("Authorization", authorization).range(offset, offset + pageSize);
-      if (error) throw error;
-      const page = (data ?? []) as AccountRelation[];
-      for (const row of page.slice(0, pageSize)) rows.set(row.key, row);
-      if (page.length <= pageSize) break;
-    }
-    return [...rows.values()].map(row => ({
-      key: row.key,
-      revision: row.revision ?? undefined,
-      label: row.label,
-      bookmarkedAt: row.bookmarked_at ? Date.parse(row.bookmarked_at) : undefined,
-      lastUsedAt: row.last_used_at ? Date.parse(row.last_used_at) : undefined,
-      sourceBucket: row.source_bucket ?? undefined,
-      objectName: row.object_name ?? undefined,
-      aliasKey: row.alias_key ?? undefined,
-      aliasRevision: row.alias_revision ?? undefined,
-    }));
+    const query = client.rpc("list_saved_reference_relations")
+      .setHeader("Authorization", authorization).range(fromStart ? 0 : offset, offset + relationPageSize);
+    const { data, error } = await (signal ? query.abortSignal(signal) : query);
+    if (error) throw error;
+    const rows = (data ?? []) as AccountRelation[];
+    const visibleCount = (fromStart ? offset : 0) + relationPageSize;
+    return {
+      items: rows.slice(0, visibleCount).map(row => ({
+        key: row.key,
+        revision: row.revision ?? undefined,
+        label: row.label,
+        bookmarkedAt: row.bookmarked_at ? Date.parse(row.bookmarked_at) : undefined,
+        lastUsedAt: row.last_used_at ? Date.parse(row.last_used_at) : undefined,
+        sourceBucket: row.source_bucket ?? undefined,
+        objectName: row.object_name ?? undefined,
+        aliasKey: row.alias_key ?? undefined,
+        aliasRevision: row.alias_revision ?? undefined,
+      })),
+      next: rows.length > visibleCount ? offset + relationPageSize : undefined,
+    };
   }
 
-  const records = await readGuestReferenceRelations();
-  const access = await Promise.all(records.map(record => guestAccess(record)));
-  await Promise.all(records.map((record, i) => access[i] === "missing" ? pruneGuestRelation(record) : undefined));
-  return records.filter((_, i) => access[i] === "allowed").sort((a, b) =>
+  const records = (await readGuestReferenceRelations()).sort((a, b) =>
     Math.max(b.bookmarkedAt ?? 0, b.lastUsedAt ?? 0) - Math.max(a.bookmarkedAt ?? 0, a.lastUsedAt ?? 0));
+  const page = records.slice(fromStart ? 0 : offset, offset + relationPageSize);
+  signal?.throwIfAborted();
+  const access = await Promise.all(page.map(record => guestAccess(record, signal)));
+  signal?.throwIfAborted();
+  await Promise.all(page.map((record, i) => access[i] === "missing" ? pruneGuestRelation(record) : undefined));
+  const remainingOffset = (fromStart ? 0 : offset) + access.filter(value => value !== "missing").length;
+  return {
+    items: page.filter((_, i) => access[i] === "allowed"),
+    next: records.length > offset + relationPageSize ? remainingOffset : undefined,
+  };
+}
+
+export async function listReferenceRelations(ownerId?: string): Promise<ReferenceRelation[]> {
+  const items = new Map<string, ReferenceRelation>();
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    const page = await listReferenceRelationPage(ownerId, offset);
+    for (const item of page.items) items.set(item.key, item);
+    offset = page.next;
+  }
+  return [...items.values()];
 }
 
 async function updateCheckedGuestRelation(

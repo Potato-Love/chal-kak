@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { advanceAutoShoot, autoShootPolicy } from "../capture/auto-shoot";
+import { advanceAutoShoot, autoShootPolicy, type StableWindow } from "../capture/auto-shoot";
 import type { CaptureFeedback } from "../guidance/capture-feedback";
-import type { PoseData } from "../../types/pose";
 
-export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => void, indices?: readonly number[]) {
-  const progress = useRef<ReturnType<typeof advanceAutoShoot>["window"]>(null);
+
+export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor: T) => void, stable: (a: T, b: T) => boolean) {
+  const progress = useRef<StableWindow<T> | null>(null);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const notice = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -30,7 +30,7 @@ export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => 
       document.removeEventListener("visibilitychange", cancel);
       cancel();
     };
-  }, [enabled, indices]);
+  }, [enabled, stable]);
 
   function announceCancellation() {
     setFeedback("cancelled");
@@ -41,12 +41,12 @@ export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => 
     }, 1_800);
   }
 
-  function observe(pose: PoseData | undefined, sampledAt: number) {
+  function observe(pose: T | undefined, sampledAt: number) {
     if (!enabled || document.hidden) return;
     clearTimeout(expiry.current);
     const fresh = performance.now() - sampledAt < autoShootPolicy.maxSampleGapMs;
     const previous = progress.current;
-    const next = advanceAutoShoot(previous, fresh ? pose : undefined, sampledAt, indices);
+    const next = advanceAutoShoot(previous, fresh ? pose : undefined, sampledAt, stable);
     const abandoned = inCountdown.current && next.countdown === null && !next.shouldCapture;
     progress.current = next.window;
     inCountdown.current = next.countdown !== null;
@@ -73,7 +73,7 @@ export function useAutoShoot(enabled: boolean, onCapture: (sample: PoseData) => 
         inCountdown.current = false;
       }, autoShootPolicy.maxSampleGapMs);
     }
-    if (next.shouldCapture && pose) onCapture(pose);
+    if (next.shouldCapture && pose && next.anchor) onCapture(pose, next.anchor);
   }
 
   return { countdown: enabled ? countdown : null, feedback: enabled ? feedback : undefined, observe };

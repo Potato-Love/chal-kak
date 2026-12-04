@@ -1,15 +1,11 @@
 import "server-only";
 
-import type { Landmark } from "../../types/pose";
-import { runPublicationBrowser } from "./publication-browser.mjs";
+import { runPublicationBrowser, type PublicationBrowserResult, type PublicationImageResult } from "./publication-browser.mjs";
 import { runPublicationSandbox } from "./publication-sandbox";
 
 const maxDimension = 8192;
 const maxPixels = 32_000_000;
 const startOfFrame = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
-
-type PoseResult = { width: number; height: number; landmarks: Landmark[][] };
-type RuntimeResult = PoseResult | { invalidImage: true } | { runtimeError: true };
 
 let validationInProgress = false;
 
@@ -37,24 +33,24 @@ function validateJpegDimensions(image: Uint8Array) {
   throw new InvalidPublicationImage();
 }
 
-export async function detectPublicationImagePose(image: Uint8Array, signal: AbortSignal): Promise<PoseResult> {
+export async function detectPublicationImage(image: Uint8Array, signal: AbortSignal): Promise<PublicationImageResult> {
   validateJpegDimensions(image);
   const snapshotId = process.env.CHALKAK_PUBLICATION_SANDBOX_SNAPSHOT?.trim();
   const executablePath = process.env.CHALKAK_VALIDATION_CHROMIUM_PATH?.trim();
   if ((!snapshotId && (process.env.VERCEL === "1" || !executablePath)) || validationInProgress) {
-    throw new Error("Publication pose validator unavailable");
+    throw new Error("Publication image validator unavailable");
   }
   const timeout = snapshotId ? 18_000 : 15_000;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   deadline.throwIfAborted();
   validationInProgress = true;
   try {
-    const result: RuntimeResult = snapshotId
+    const result: PublicationBrowserResult = snapshotId
       ? await runPublicationSandbox(snapshotId, image, deadline)
       : await runPublicationBrowser(image, { executablePath, deadline, timeout });
     deadline.throwIfAborted();
     if ("invalidImage" in result) throw new InvalidPublicationImage();
-    if ("runtimeError" in result) throw new Error("Publication pose model unavailable");
+    if ("runtimeError" in result) throw new Error("Publication image model unavailable");
     return result;
   } finally {
     validationInProgress = false;

@@ -1,7 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import { validateReference } from "@/features/reference/reference-validator";
-import { detectPublicationImagePose, InvalidPublicationImage } from "@/lib/mediapipe/publication-image-pose";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { readFaceSample } from "../../../../features/orientation/face-analysis";
+import { validateAdaptiveReference } from "../../../../features/reference/adaptive-reference";
+import { detectPublicationImage, InvalidPublicationImage } from "../../../../lib/mediapipe/publication-image-pose";
+import { getSupabaseServerClient } from "../../../../lib/supabase/server";
 
 export const maxDuration = 30;
 
@@ -85,8 +86,12 @@ export async function POST(request: Request) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return reply(422, "invalid_image");
 
-    const { width, height, landmarks } = await detectPublicationImagePose(bytes, signal);
-    const result = validateReference(original.id, "publication-pose-coverage-1", { width, height }, landmarks);
+    const { width, height, landmarks, worldLandmarks, faceLandmarks, faceBlendshapes } =
+      await detectPublicationImage(bytes, signal);
+    const frame = { width, height };
+    const count = faceLandmarks.length;
+    const sample = count === 1 ? readFaceSample(faceLandmarks[0], faceBlendshapes[0], frame) : undefined;
+    const result = validateAdaptiveReference(original.id, "publication-adaptive-1", frame, landmarks, worldLandmarks, { count, sample });
     if (!result.ok) return reply(422, result.reason, result.message);
 
     const { data: current, error: recheckError } = await bucket.info(path);

@@ -23,7 +23,11 @@ const directions = { left: "왼쪽", right: "오른쪽", up: "위", down: "아�
 const opposites = { left: "right", right: "left", up: "down", down: "up" } as const;
 type Direction = keyof typeof directions;
 
-function compositionCues(match: LiveMatch, mirror: boolean): GuidanceAction[] {
+export function compositionCues(
+  match: Pick<LiveMatch, "targetBounds" | "currentBounds" | "composition" | "compositionAssessment">,
+  mirror: boolean,
+  faceSizeDelta?: number | null,
+): GuidanceAction[] {
   const { targetBounds: target, currentBounds: current } = match;
   if (match.composition !== "not-matched" || !current || !target) return [];
   const { compositionX: toleranceX, compositionY: toleranceY } = matchPolicy;
@@ -36,7 +40,9 @@ function compositionCues(match: LiveMatch, mirror: boolean): GuidanceAction[] {
   // A depth change should change the visible width and height in the same direction.
   const corroboratedSize = Math.sign(width) === Math.sign(height) &&
     Math.min(Math.abs(width), Math.abs(height)) >= 0.35;
-  const resize = limbSize !== undefined ? limbSize / toleranceY
+  const resize = faceSizeDelta !== undefined
+    ? faceSizeDelta === null ? 0 : (Math.abs(width) >= Math.abs(height) ? width : height)
+    : limbSize !== undefined ? limbSize / toleranceY
     : corroboratedSize ? (Math.abs(width) >= Math.abs(height) ? width : height) : 0;
   const horizontal = x > 0 ? "right" : "left";
   // Tilting the camera up moves the subject down in the preview.
@@ -62,7 +68,8 @@ function compositionCues(match: LiveMatch, mirror: boolean): GuidanceAction[] {
   const ranked = actions.filter(action => (action.score ?? 0) > 1)
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   return ranked.length ? ranked : [{
-    key: "composition:frame", text: "카메라를 움직여 인물의 위치와 크기를 목표 프레임에 맞춰 주세요.",
+    key: "composition:frame", text: faceSizeDelta === undefined ? "카메라를 움직여 인물의 위치와 크기를 목표 프레임에 맞춰 주세요."
+      : "얼굴을 목표 프레임에 맞춰 주세요.",
     actor: "photographer", priority: "composition",
   }];
 }

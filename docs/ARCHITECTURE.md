@@ -71,7 +71,7 @@ flowchart TB
 | PD | 분석, 매칭, 행동 선택, 촬영 정책, 서비스 규칙 | `PoseDetector`, `PoseMatcher`, `CompositionMatcher`, `OrientationAnalyzer`, `MatchPolicy`, `GuidanceEngine`, `OneCueController`, `CaptureController`, `PostCaptureDiagnosis`, `ReferenceResolver`, `ReferencePublication`, `ReferenceUsageManager` |
 | DM | 로컬/원격 데이터 저장 및 조회 | `LocalReferenceRepository`, `ReferenceRepository`, `PhotoRepository`, `PublicReferenceRepository`, `SavedReferenceRepository`, Supabase Adapter |
 
-HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. 실시간 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다. 게시 전 검증은 저장된 정지 사진 한 장에 한해 예외로 둔다. Next.js 서버가 회원 권한으로 비공개 원본을 읽고, 격리된 Chromium에서 기존 MediaPipe 포즈 검증을 실행한다. Vercel 배포에서는 요청마다 외부 통신을 차단한 비영속 Sandbox를 만들고 검증할 JPEG 한 장을 전달한다. Supabase 키와 사용자 토큰은 Next.js 서버에 남는다. 검증에 사용한 사진과 랜드마크는 별도로 보관하지 않는다. Sandbox 실패 시 게시를 확정하지 않으며 공개 조회·상태 확인·철회는 계속 수행할 수 있다.
+HCI/PD/DM은 물리적 서버 구분이 아니라 책임 구분이다. 실시간 인체 추론과 촬영은 브라우저에서 수행하고, 인증·공개 상태 및 소유권 검증은 서버/DB 권한 경계에서 수행한다. 게시 전 검증은 저장된 정지 사진 한 장에 한해 예외로 둔다. Next.js 서버가 회원 권한으로 비공개 원본을 읽고, 격리된 Chromium에서 Pose/Face Landmarker를 실행하고, 원본 등록과 동일한 유효성 판정을 적용한다. Vercel 배포에서는 요청마다 외부 통신을 차단한 비영속 Sandbox를 만들고 검증할 JPEG 한 장을 전달한다. Supabase 키와 사용자 토큰은 Next.js 서버에 남는다. 검증에 사용한 사진과 랜드마크는 별도로 보관하지 않는다. Sandbox 실패 시 게시를 확정하지 않으며 공개 조회·상태 확인·철회는 계속 수행할 수 있다.
 
 ## 5. 디렉터리 및 모듈 경계
 
@@ -159,7 +159,8 @@ chal-kak/
 - 내 사진 탭은 기존 Gallery의 조회·저장·삭제·인증 UI 및 Repository를 재사용한다. Gallery 자체는 촬영 세션과 독립적이다. 기존 `/gallery` 경로는 내 사진 탭으로 연결하는 호환 경로를 권장한다.
 - 공개 이미지 접근은 현재 공개 상태에 근거한다. 별도 사진 공유 토큰은 제품 인터페이스에 포함하지 않는다.
 - 하단 마이페이지는 `/login`에서 제공한다. 내 사진과 저장된 레퍼런스 링크는 라이브러리의 해당 탭을 연다.
-- `/login`은 Supabase Auth의 이메일·비밀번호 로그인과 현재 브라우저의 로그아웃을 제공한다. 브라우저 세션은 계정 표시와 사진첩 진입 안내에 사용한다. 비공개 사진 접근 권한은 Supabase RLS와 Storage 정책에서 검증한다.
+- `/login`은 Supabase Auth의 이메일·비밀번호 가입, 이메일 인증번호 확인·재발송, 로그인과 현재 브라우저의 로그아웃을 제공한다. 가입 확인 전에는 계정 세션 없이 비회원 상태를 유지한다. 브라우저 세션은 계정 표시와 사진첩 진입 안내에 사용한다. 비공개 사진 접근 권한은 Supabase RLS와 Storage 정책에서 검증한다.
+- 마이페이지는 비회원에게 로그인·가입 선택을, 회원에게 개인 보관함과 탈퇴를 제공한다. `POST /api/account/delete`는 현재 세션과 비밀번호를 재확인하고, 삭제 진행 상태 설정 → Storage 원본 삭제 → Auth 계정 삭제를 수행한다. 재시도는 서버에서 남은 원본부터 처리한다.
 
 **의존성 규칙**
 
@@ -201,7 +202,7 @@ stateDiagram-v2
 
 ### 6.1 촬영 성공 처리
 
-정상 JPEG와 현재 시도 ID·Reference ID·모드가 일치하는 `CaptureResult`를 최초 수락하여 `ready → review`로 전이할 때, 결과 표시와 Reference 이용 이력 기록을 수행한다. 실패·취소·중복·오래된 콜백은 기록하지 않는다. 순수 세션 reducer와 영속 저장 효과를 분리하고, 작업의 인증 범위를 고정한다. 이력 기록 실패는 촬영 결과를 무효화하지 않으며 상세 복구 정책은 PROJECT.md 10절을 따른다.
+정상 JPEG와 현재 시도 ID·Reference ID·모드·활성 얼굴 비교 설정이 일치하는 `CaptureResult`를 최초 수락하여 `ready → review`로 전이할 때, 결과 표시와 Reference 이용 이력 기록을 수행한다. 실패·취소·중복·오래된 콜백은 기록하지 않는다. 순수 세션 reducer와 영속 저장 효과를 분리하고, 작업의 인증 범위를 고정한다. 이력 기록 실패는 촬영 결과를 무효화하지 않으며 상세 복구 정책은 PROJECT.md 10절을 따른다.
 
 ## 7. 공통 데이터 계약
 
@@ -209,13 +210,16 @@ stateDiagram-v2
 |---|---|
 | `Landmark` | x/y, 선택적 z·visibility·presence, 해부학적 좌우 의미 |
 | `PoseData` | 원본 프레임 픽셀 크기, 이미지 랜드마크, 선택적 world landmarks |
-| `ReferenceData` | Reference ID, PoseData, CompositionData, 분석 버전, 등록 시 확정한 관절·각도·방향·구도 비교 범위 |
-| `ReferenceSelection` | 사용자가 명시적으로 선택한 검증된 Reference 데이터, 촬영 모드, 선택 시각 |
+| `ReferenceData` | ID, 분석 버전, Body/Hybrid/Face-only 유형, 해당 신체 범위와 얼굴 샘플, 적용 구도 |
+| `ReferenceSelection` | 검증된 Reference, 촬영 모드, 선택 시각, 얼굴 방향·눈 비교 설정 |
+| `FaceSample` | 원본 크기, 유효 축과 필수 좌표, 얼굴 영역, 눈 기준선, 눈 상태 |
+| `FrameAnalysis` | 현재 또는 고정 프레임의 신체·얼굴 관측, 얼굴 관측 시각과 복수 피사체 여부 |
 | `CompositionData` | 인물 Bounding Box·중심·크기·프레임 기준·여백 |
 | `PoseMatchResult` | 관절·Segment별 2D 오차, 검출 가능 여부, hard-match 판정, 3D 보조 비교 |
 | `CompositionMatchResult` | 경계·중심·크기별 오차, 허용치 및 판정 |
-| `OrientationResult` | 몸통·머리 방향, 얼굴/눈 신뢰도, 촬영 품질 참고 신호 |
-| `MatchSnapshot` | 촬영 시각·Reference ID·모드·전체 판정·Pose와 선택적 Composition/Orientation 판정, 비교 범위와 현재 프레임에서 분석할 수 없던 항목. 비교 제외·분석 불가·불일치를 구분 |
+| `FaceAxisComparison` | 방향 축별 목표·현재·부호 있는 오차·허용값·판정 |
+| `CaptureDiagnostics` | 보조 몸통·머리 및 신체 3D 방향, 눈 상태와 선명도 |
+| `MatchSnapshot` | 촬영 시각·Reference ID·모드·전체 판정, 적용 범위·설정 및 신체·얼굴·구도 결과. 얼굴 상태에서 일치·불일치·분석 불가·비교 제외·비교 해제를 구분 |
 | `GuidanceAction` | actor, phase, cueKey, text, priority, 심각도 및 안정화 상태 |
 | `CaptureResult` | 촬영 Blob과 MatchSnapshot. Review 진단은 이후 스냅샷에서 계산 |
 | `ReferenceCatalogEntry` (논리 계약) | 안정적인 Reference ID, 이미지 식별자/기본 제공 키, 표시 정보, 출처 및 공개 상태. 접근 가능한 목록만 반환 |
@@ -227,7 +231,7 @@ stateDiagram-v2
 
 목록·저장 관련 논리 계약의 명칭·필드는 물리적 타입 구현 예시이며 `ReferenceData`, `ReferenceSelection`, `MatchSnapshot`, `CaptureResult`의 의미를 유지한다. 공개 카탈로그 ID와 기존 기본 제공/기기/계정 식별자는 안정적으로 연결하되 권한 상태를 분석 캐시로 대체하지 않는다.
 
-촬영 세션의 순수 상태 전이는 `idle → ready → review`다. 선택과 재촬영은 새 촬영 시도 ID를 발급한다. 촬영이 시작될 때의 시도 ID와 현재 Reference ID·모드가 맞는 결과만 받아 판정 데이터를 복사한다. 재촬영은 선택과 모드를 유지하고, 완료 또는 Reference 변경은 이전 결과를 폐기한다. 선택·촬영 시각은 Unix epoch 밀리초다.
+촬영 세션의 순수 상태 전이는 `idle → ready → review`다. 선택과 재촬영은 새 촬영 시도 ID를 발급한다. 촬영이 시작될 때의 시도 ID와 현재 Reference ID·모드와 활성 얼굴 비교 설정이 맞는 결과만 받아 판정 데이터를 복사한다. 재촬영은 선택·모드·비교 설정을 유지하고, 완료 또는 Reference 변경은 이전 결과를 폐기한다. 선택·촬영 시각은 Unix epoch 밀리초다.
 
 ## 8. 실시간 분석 및 Guidance 파이프라인
 
@@ -235,24 +239,25 @@ Reference 선택·검증이 성공한 뒤에만 실시간 카메라 파이프라
 
 ```mermaid
 flowchart TB
-    REF["Reference Image"] --> RV["Reference Validator / Pose + Composition 데이터"]
-    CAM["Camera Frame"] --> POSE["Pose + 선택적 Face Landmarker"]
-    RV --> NORMALIZE["좌표계·Mirror·가시성 정규화"]
-    POSE --> NORMALIZE
-    NORMALIZE --> PM["2D Joint Angle + Segment PoseMatcher"]
-    NORMALIZE --> CM["CompositionMatcher"]
-    NORMALIZE --> A3["Body-centric 3D Comparator: 보조"]
-    NORMALIZE --> ORI["Orientation Quality"]
-    PM --> POLICY["Match Policy / 모드별 조건 판정"]
+    REF["Reference Image"] --> RV["공통 유효성 검증 / ReferenceSelection"]
+    CAM["Camera Frame"] --> POSE["Pose Landmarker / 신체 분석·인물 수"]
+    CAM --> FACE["Face Landmarker / 활성 얼굴 축·눈"]
+    RV --> FIT["원본 좌표 / 3:4 화면 정렬"]
+    POSE --> FIT
+    FACE --> FIT
+    FIT --> PM["Pose Matcher 또는 Face 방향 비교"]
+    FIT --> CM["신체 또는 얼굴 Composition Matcher"]
+    FIT --> ORI["보조 몸통·3D / 촬영 품질"]
+    PM --> POLICY["모드와 설정의 필수 비교"]
     CM --> POLICY
-    ORI --> POLICY
-    A3 -. "보조 Guidance 신호" .-> GEN["Guidance Engine"]
+    ORI -.-> GEN["Guidance Engine"]
     POLICY --> GEN
     GEN --> ONE["One Cue Controller"]
-    ONE --> OUTPUT["Voice + Canvas"]
-    POLICY --> CAP["Capture Controller: 유지·움직임·카운트다운"]
-    ONE --> CAP
-    CAP --> REVIEW["Review / Post-Capture Diagnosis"]
+    ONE --> OUTPUT["시각·음성 안내"]
+    POLICY --> AUTO["Auto Shoot / 안정성·유지·카운트다운"]
+    AUTO --> CAP["고정 후보에서 필수 조건·눈 재검사"]
+    MANUAL["수동 셔터"] --> CAP
+    CAP --> REVIEW["JPEG + MatchSnapshot → Review"]
 ```
 
 ### 8.1 Pose Matching
@@ -263,12 +268,12 @@ flowchart TB
 - 각도는 원본 프레임 비율을 반영한 픽셀 공간에서 계산한다. 가이드의 좌우 반전은 영상과 오버레이에만 적용한다.
 - Body-centric 3D 비교는 MediaPipe world landmarks를 해부학적 신체 좌표계로 변환해 상대 방향을 해석한다. 단안 깊이값은 절대 거리나 발 앞뒤의 확정 근거로 사용하지 않는다.
 - 3D 신호는 **보조 판정·Guidance 후보**이며, 검증 가능한 2D hard-match를 단독으로 실패 처리하지 않는다.
-- 촬영 결과에는 어깨·골반으로 정의한 신체 좌표계에서 팔다리 방향을 비교한 보조 결과를 기록한다. 몸통 방향은 월드 랜드마크, 고개 방향은 신뢰 가능한 코·귀 좌표를 사용한다. 실시간 화면의 방향 안내는 2D 매칭 및 자동 촬영 조건과 독립적이다.
+- 촬영 결과에는 어깨·골반으로 정의한 신체 좌표계에서 팔다리 방향을 비교한 보조 결과를 기록한다. 몸통 방향은 월드 랜드마크, 고개 방향은 신뢰 가능한 코·귀 좌표를 사용한다. 몸통·3D 보조 안내는 2D 매칭 및 자동 촬영 조건과 독립적이다.
 
 ### 8.2 Composition Matching
 
 - 레퍼런스 프레임과 현재 영상 프레임의 표시 비율 및 Crop을 정렬한다.
-- 인물의 좌·우·상·하 경계, 중심, 크기 및 프레이밍 오차를 측정한다.
+- Body와 Hybrid는 기존 신체 구도를 사용한다. Face-only는 얼굴 영역의 중심·크기·좌우 및 상하 경계·여백을 사용한다. 얼굴 방향이 맞고 눈 사이 거리와 영역 크기가 함께 달라질 때 거리 보정을 안내한다.
 - 포즈 전용 모드는 Composition 조건을 촬영 필수 판정에 사용하지 않는다.
 - 목표 사진은 3:4 가이드 프레임에 전체가 보이도록 맞추고, 카메라 영상과 현재 랜드마크에는 같은 중앙 크롭을 적용한다. 포즈 모드의 목표 스켈레톤은 검출된 인물의 위치와 크기에 맞춰 이동한다.
 
@@ -276,24 +281,27 @@ flowchart TB
 
 - `MatchPolicy`가 각 부위의 허용 오차, 가시성, **hard-match** 조건과 Review의 `일치/대체로 일치/보정 필요/분석 불가` 기준을 중앙 관리한다.
 - 촬영 중 `hardMatched` 여부를 스냅샷에 기록해 Review에서도 동일한 의미의 `일치`를 사용한다.
-- 방향 보정은 신뢰 가능한 몸통·얼굴 방향을 참고하며, 얼굴 모델이 없거나 신뢰도가 낮으면 Pose 기반 보조 판단으로 대체하거나 해당 항목을 보류한다.
-- 신뢰할 수 없는 얼굴/눈 정보만으로 자동 촬영을 무조건 실패시키지 않는다.
+- 얼굴의 Yaw와 Pitch는 롤을 제거한 픽셀 공간의 비율이며 Roll은 눈 기준선의 각도다. 초기 허용값은 기존 방향 계산과 프로토타입 회귀를 참고한 Yaw 0.060, Pitch 0.075, Roll 8.5°다. 비교할 축마다 목표·현재·부호 있는 오차·허용값·상태를 계산한다.
+- 레퍼런스에서 확보한 축이 현재 화면/JPEG 안에서 읽혀야 필수 조건을 통과한다. Hybrid에서는 얼굴과 Pose의 피사체 대응도 확인한다. 전신 프레임에서는 단일 피사체 Pose를 기준으로 작은 얼굴의 재검출 영역을 정한다. 화면 미러는 좌우 안내와 오버레이에 적용한다.
+- 얼굴 기하 초기값은 프레임 최소 64px, 얼굴 너비·높이 28px·32px, 두 눈 바깥 끝 간격 18px이다. 눈 비교는 간격 35px 이상 및 신뢰 가능한 눈 특징점을 사용한다. 양쪽 Blink 점수 각각 0.35 이하 또는 0.66 이상일 때 뜸 또는 감음을 채택한다. 가림 탐지는 MediaPipe 검출과 측정 가능한 특징점에 의존한다.
 
 ### 8.4 Guidance Engine과 One Cue
 
 - `GuidanceEngine`은 분석 차단, 구도, 자세, 보조 방향 순으로 한 단계의 후보를 제공한다. 포즈 모드는 필수 부위의 프레이밍만 확인한다. 구도 모드는 촬영 대상의 화면 좌우 이동과 촬영자의 거리·카메라 각도 조정을 구분하고, 구도가 일치한 뒤 자세를 안내한다. 미러는 화면 좌우 지시에만 적용한다.
-- 자세 안내는 2D 매칭에서 계산한 부호 있는 각도와 정규화한 세그먼트 방향을 재사용한다. 팔꿈치·무릎의 굽힘·폄이 관련 세그먼트 이동에 우선한다. 방향 신뢰도가 낮으면 일반 보정 안내를 사용한다. 보조 얼굴 방향과 몸통 안내는 촬영 판정에 영향을 주지 않는다.
+- 자세 안내는 2D 매칭에서 계산한 부호 있는 각도와 정규화한 세그먼트 방향을 재사용한다. 팔꿈치·무릎의 굽힘·폄이 관련 세그먼트 이동에 우선한다. 방향 신뢰도가 낮으면 일반 보정 안내를 사용한다. 몸통은 얼굴 방향보다 앞선 보조 안내다. 유효 축마다 허용 오차로 정규화한 오차를 비교하여 방향 행동 한 가지를 제안한다. 눈 상태 보정 후보를 내기 전에 같은 불일치가 700ms 이상 관측되어야 한다.
 - 화면 One Cue는 일반 480ms, 정반대 방향 900ms, 검출 차단 200ms, 연속 인물 미검출 1,100ms의 지속 조건을 사용한다. 비슷한 유효 후보는 현재 안내를 유지하고 우선순위 전환에 최소 1,400ms를 적용한다. 해결된 안내는 화면에서 최대 520ms만 유지하되 음성 대기열에서는 즉시 제외한다. 추론 중단이나 500ms 이상 프레임 공백은 안내를 초기화한다.
 - 음성은 일반 2,200ms 간격과 동일 안내 6,500ms 반복 기준으로 제어하며 재생 완료 시 최신 유효 안내 하나만 확인한다. 촬영 예고·취소 및 검출 차단은 일반 음성을 중단할 수 있다. 촬영 안내는 기존 Auto Shoot의 안정성 및 카운트다운에 반응하며 촬영 판정이나 타이밍을 결정하지 않는다. 안내 비활성화, 촬영, 탭 숨김 및 Camera 이탈 시 음성과 타이머를 정리한다.
-- SVG 오버레이는 **Target Skeleton과 Composition Frame**을 그리고, 판정 상태는 텍스트로 표시한다. Canvas 2D는 촬영 이미지 생성에 사용한다.
+- SVG 오버레이는 **Target Skeleton 또는 눈 기준선·얼굴 중심축과 적용되는 Composition Frame**을 그리고, 판정 상태는 텍스트로 표시한다. Canvas 2D는 촬영 이미지 생성에 사용한다.
 
 ### 8.5 수동 촬영과 Auto Shoot
 
 - 수동 촬영은 사용자의 입력으로 가능하다.
-- Auto Shoot는 모드별 required-match, 신뢰도 및 인물 움직임, 유지 시간·카운트다운을 확인한다. 방향·얼굴 신호의 활용 범위는 MatchPolicy에서 명시하며, 신뢰할 수 없는 얼굴 신호나 보조 3D 오차만으로 일치·촬영을 실패 처리하지 않는다. 기준 구현은 아래 2D 정책을 사용한다.
+- Auto Shoot는 모드별 required-match, 신뢰도 및 인물 움직임, 유지 시간·카운트다운을 확인한다. Body는 기존 신체 판정, Hybrid는 신체 및 활성 얼굴 방향, Face-only는 얼굴 방향을 확인한다. 구도 모드에서는 해당 유형의 구도를 추가한다. 몸통 및 3D는 보조 결과다.
 - Reference 변경·Library 복귀, 가이드 일시정지, 탭 숨김, Review 진입, 촬영 중복 등의 경우 대기 중인 자동 촬영을 취소한다.
 - Auto Shoot의 수치(유지 시간·간격·속도)는 중앙 설정/정책으로 다루고 실기기에서 보정한다.
-- 2D 자동 촬영의 기준 설정은 촬영 시도마다 기본 꺼짐이다. 필수 관절이 미리보기 안에 보이고 모드별 판정이 일치하면 1초 동안 자세 유지를 확인한 뒤 2초를 센다. 관절 이동량은 인물 높이 대비 4%를 기준으로 구간 시작과 직전 프레임에 각각 비교한다. 프레임 공백이 500ms 이상이면 다시 시작하며, 셔터 순간 사진의 원본 프레임에서 조건을 재확인한다.
+- 자동 촬영의 기준 설정은 촬영 시도마다 기본 꺼짐이다. 필수 관절이 미리보기 안에 보이고 모드별 판정이 일치하면 1초 동안 자세 유지를 확인한 뒤 2초를 센다. 관절 이동량은 인물 높이 대비 4%를 기준으로 구간 시작과 직전 프레임에 각각 비교한다. 프레임 공백이 500ms 이상이면 다시 시작하며, 셔터 순간 사진의 원본 프레임에서 조건을 재확인한다.
+- Face-only 안정성의 초기 상한은 얼굴 영역 대각선 대비 중심·특징점 이동 4%, 눈 간격 변화 5%, 각 축 허용 오차 대비 방향 변화 50%다. Hybrid는 신체 이동과 활성 얼굴 축의 변화량을 검사한다. 최초 일치 프레임과 직전 프레임을 기준으로 확인한다.
+- 카운트다운 종료 후 활성 눈 목표를 확인한다. 눈 상태만 맞지 않으면 새로 전달된 고정 후보를 최대 800ms 동안 확인한다. 재검출 동안 필수 비교·안정성 이탈, 탭 숨김 또는 스트림 정지 시 취소한다. 통과한 후보로만 JPEG와 세션 결과를 만든다.
 
 ## 9. Reference 검증 및 데이터 관리
 
@@ -307,15 +315,33 @@ flowchart TD
     R --> A{"원본 존재·현재 접근 권한"}
     A -->|실패| E["Library 유지 / 오류 안내"]
     A -->|성공| V["공통 이미지 분석·검증"]
-    V --> D["ReferenceData / ReferenceSelection"]
+    V --> P["Pose 및 Face Landmarker"]
+    P --> T{"피사체 수·대응 / 신체·얼굴 유효성"}
+    T -->|실패| E
+    T -->|Body / Hybrid / Face-only| D["ReferenceData / ReferenceSelection"]
     D --> C["Capture Session → Camera"]
 ```
 
 - `ReferenceResolver`는 출처별 이미지 및 안정적인 식별자를 취득하고 접근 권한을 확인한다. `PublicReferenceRepository`는 기본 제공·공개 항목을, `SavedReferenceRepository`는 등록·저장·이용 관계를 합친 목록을 제공한다. `PhotoRepository`는 본인 촬영 사진을 제공한다.
-- 등록 절차: 파일 형식·크기·해상도 검사 → JPEG 정규화 → 정적 Pose Landmarker로 인물 수 및 Landmark/World Landmark 추출 → 가시성·크기·크롭·기하 검증을 거쳐 비교 범위 확정 → 공통 ReferenceData 생성 → 회원 계정 또는 비회원 기기에 저장. 검증·저장 실패는 이유와 재시도를 제공한다.
+- 등록 절차: 파일 형식·크기·해상도 검사 → JPEG 정규화 → 두 이미지 분석기로 인물·얼굴 수 검사 → 피사체 대응 및 신체·얼굴 기하 검증 → 비교 범위 확정 → 공통 ReferenceData 생성 → 회원 계정 또는 비회원 기기에 저장. 검증·저장 실패는 이유와 재시도를 제공한다.
 - 기본 레퍼런스는 선택 시 이미지 모드로 분석한다. SDK와 일치하는 WASM은 같은 출처의 `/mediapipe/`에서 제공하고 이미지·모델은 정적 자산으로 제공한다. Reference ID와 분석 버전으로 캐시하고 모델·스키마 버전이 바뀌면 재분석 또는 무효화한다. 기본 제공 사진과 모델은 프로토타입 자산을 재사용할 수 있다.
 
-촬영 중 포즈, 구도, 스켈레톤, 안내와 자동 촬영은 레퍼런스에서 확정한 범위를 공유한다. 각도는 원본의 픽셀 종횡비로 계산하고 비교 관절의 프레임 포함 여부는 미리보기와 JPEG에 공통인 3:4 크롭으로 확인한다. 구도는 양쪽 영상에서 동일 관절을 사용한다. 셔터 프레임의 필수 관절을 읽을 수 없으면 자동 촬영을 취소한다. 얼굴·몸통 방향과 3D는 입력 조건을 충족할 때만 보조로 계산한다.
+촬영 중 포즈, 구도, 스켈레톤, 안내와 자동 촬영은 레퍼런스에서 확정한 범위를 공유한다. 각도는 원본의 픽셀 종횡비로 계산하고 비교 관절의 프레임 포함 여부는 미리보기와 JPEG에 공통인 3:4 크롭으로 확인한다. 구도는 양쪽 영상에서 동일 관절을 사용한다. 셔터 프레임의 필수 관절을 읽을 수 없으면 자동 촬영을 취소한다. 몸통 방향과 3D는 입력 조건을 충족할 때 보조로 계산한다.
+
+```mermaid
+classDiagram
+    ReferenceSelection --> ReferenceData : selects
+    ReferenceSelection --> FaceComparisonSettings : configures
+    ReferenceData --> ReferenceScope : body coverage
+    ReferenceData --> FaceSample : direction, eyes, region
+    FrameAnalysis --> FaceSample : live / frozen sample
+    MatchSnapshot --> FaceComparisonSettings : frozen settings
+    MatchSnapshot --> FaceAxisComparison : target, current, error, status
+    CaptureResult --> MatchSnapshot : Review result
+```
+
+- `ReferenceData.kind`가 비교 유형을 결정한다. 기존 저장 데이터에는 종류가 없을 수 있어 신체 경로를 사용한다. `ReferenceScope`는 신체의 full/partial/single-limb 범위를 나타낸다. 얼굴 방향·눈 목표와 최소 가이드 좌표만 로컬 분석 캐시에 남긴다.
+- 신체 추론은 약 100ms, 활성 얼굴 추론은 약 180ms 간격을 목표로 한다. Face-only는 약 400ms마다 추가 인물 여부를 Pose로 확인하며 셔터 후보에서는 다시 확인한다. 얼굴 관측은 추론 시각 기준 250ms까지만 재사용하며 카운트다운은 새로운 얼굴 관측에서 진행한다. 이 값은 초기값이며 실기기 측정이 필요하다.
 
 ### 9.2 영속화 및 접근 경계
 
@@ -328,7 +354,7 @@ flowchart TD
 
 - `CaptureController`는 셔터를 누를 때 영상 프레임을 복사한다. 같은 원본 프레임을 추론해 `MatchSnapshot`을 고정하고, 미리보기와 같은 3:4 중앙 크롭과 좌우 방향으로 JPEG를 만든다. 추론기가 준비되지 않았거나 필수 관절을 읽을 수 없으면 사진을 남기고 해당 판정을 분석 불가로 기록한다. Review로 이동해도 촬영 Blob과 Reference 컨텍스트는 촬영 세션에 유지한다.
 - `PostCaptureDiagnosis`는 포즈 오차, 프레이밍, 몸통·얼굴 방향, 눈 상태 및 추정 선명도를 평가한다.
-- 눈 상태는 충분히 크게 보이는 피사체에 한해 [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Web)로 촬영 원본 한 프레임을 검사한다. 모델이 준비되지 않거나 얼굴·눈 신호가 불확실하면 분석 불가로 표시한다. 결과 스냅샷에는 판정만 남긴다.
+- 눈 상태는 충분히 크게 보이는 피사체에 한해 [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Web)로 촬영 원본 한 프레임을 검사한다. 모델이 준비되지 않거나 얼굴·눈 신호가 불확실하면 분석 불가로 표시한다. 스냅샷에는 유형·비교 설정·축별 측정·눈 목표와 판정을 남긴다. 눈을 감는 목표와 일치하면 품질 실패로 안내하지 않는다.
 - 선명도는 실제 촬영 이미지의 인물 영역에서 명암 경계 변화를 측정한 추정치다. 영역이 작거나 대비가 부족하면 판정을 보류한다.
 - 출력: `일치/대체로 일치/보정 필요/분석 불가`, 주된 수정 항목, 재촬영 권고, 선택적 진단용 품질 점수.
 - **실시간 hard-match**와 **Review의 참고 점수**를 동일한 계산으로 오해하지 않는다.

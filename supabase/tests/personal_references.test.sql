@@ -5,6 +5,10 @@ select plan(10);
 
 select is((select public from storage.buckets where id = 'personal-references'), false, 'reference bucket is private');
 
+insert into auth.users (id) values
+  ('a1000000-0000-0000-0000-000000000001'),
+  ('a2000000-0000-0000-0000-000000000002');
+
 set local role authenticated;
 set local "request.jwt.claim.sub" = 'a1000000-0000-0000-0000-000000000001';
 set local "storage.operation" = 'storage.object.upload';

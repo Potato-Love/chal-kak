@@ -1,6 +1,8 @@
+import { faceCropResolution } from "./face-region.mjs";
 import type { FaceLandmarker } from "@mediapipe/tasks-vision";
-import { faceSubject, readFaceDirection } from "../../features/orientation/face-direction";
-import type { FaceDirection, PoseData } from "../../types/pose";
+import { faceDetectionCrop, mapCroppedFaceLandmarks, readFaceSample } from "../../features/orientation/face-analysis";
+import type { FaceSample } from "../../types/face";
+import type { PoseData } from "../../types/pose";
 
 export async function createFaceLandmarker(runningMode: "IMAGE" | "VIDEO") {
   const { FilesetResolver, FaceLandmarker } = await import("@mediapipe/tasks-vision");
@@ -9,7 +11,7 @@ export async function createFaceLandmarker(runningMode: "IMAGE" | "VIDEO") {
     baseOptions: { modelAssetPath: "/models/face_landmarker.task" },
     runningMode,
     numFaces: 2,
-    outputFaceBlendshapes: runningMode === "IMAGE",
+    outputFaceBlendshapes: true,
   });
 }
 
@@ -23,56 +25,69 @@ export function getImageFaceLandmarker() {
   return imageModel;
 }
 
-export function detectFaceDirection(
+export function detectFaceSample(
   model: FaceLandmarker,
-  context: CanvasRenderingContext2D,
-  source: HTMLImageElement | HTMLVideoElement,
-  subject: NonNullable<ReturnType<typeof faceSubject>>,
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
+  frame: PoseData["frame"],
   timestamp?: number,
-): FaceDirection | undefined {
-  const { x, y, width, height, eyeGap } = subject;
-  const size = Math.min(width, height, Math.max(92, 5 * eyeGap));
-  const left = Math.max(0, Math.min(width - size, x - size / 2));
-  const top = Math.max(0, Math.min(height - size, y - size * 0.55));
-  context.drawImage(source, left, top, size, size, 0, 0, context.canvas.width, context.canvas.height);
-  const result = timestamp === undefined
-    ? model.detect(context.canvas)
-    : model.detectForVideo(context.canvas, timestamp);
-  if (result.faceLandmarks.length !== 1) return;
-  return readFaceDirection(result.faceLandmarks[0], { x: left, y: top, size }, subject);
+): { count: number; sample?: FaceSample } {
+  const result = timestamp === undefined ? model.detect(source) : model.detectForVideo(source, timestamp);
+  const count = result.faceLandmarks.length;
+  if (count !== 1) return { count };
+  return {
+    count,
+    sample: readFaceSample(result.faceLandmarks[0], result.faceBlendshapes[0]?.categories ?? [], frame),
+  };
 }
 
-export function createFaceContext() {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 192;
-  return canvas.getContext("2d", { alpha: false });
+export function detectFaceForFrame(
+  model: FaceLandmarker,
+  source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
+  frame: PoseData["frame"],
+  pose?: PoseData,
+  timestamp?: number,
+  cropModel?: FaceLandmarker,
+  cropContext?: CanvasRenderingContext2D | null,
+): { count: number; sample?: FaceSample } {
+  const full = detectFaceSample(model, source, frame, timestamp);
+  if (full.count !== 0 || !pose || (timestamp !== undefined && !cropModel)) return full;
+  const crop = faceDetectionCrop(pose);
+  const context = crop && (cropContext ?? createFaceContext());
+  if (!crop || !context) return full;
+  context.drawImage(source, crop.x, crop.y, crop.size, crop.size, 0, 0, context.canvas.width, context.canvas.height);
+  const result = (cropModel ?? model).detect(context.canvas);
+  const count = result.faceLandmarks.length;
+  return count === 1 ? {
+    count,
+    sample: readFaceSample(mapCroppedFaceLandmarks(result.faceLandmarks[0], frame, crop), result.faceBlendshapes[0]?.categories ?? [], frame),
+  } : { count };
 }
 
-export async function estimateReferenceFace(
-  image: HTMLImageElement,
-  pose: PoseData,
-  signal?: AbortSignal,
-): Promise<{ direction?: FaceDirection } | undefined> {
-  const subject = faceSubject(pose);
-  if (signal?.aborted) return;
-  if (!subject) return {};
-  // Face initialization is optional and must not hold up a valid pose indefinitely.
-  return new Promise(resolve => {
+/** An unavailable optional face model leaves valid body analysis usable and retryable. */
+export function estimateAdaptiveReferenceFace(image: HTMLImageElement, pose?: PoseData, signal?: AbortSignal) {
+  type Detection = ReturnType<typeof detectFaceForFrame>;
+  return new Promise<Detection | undefined>(resolve => {
+    if (signal?.aborted) return resolve(undefined);
     let finished = false;
-    function finish(result?: { direction?: FaceDirection }) {
+    function finish(result?: Detection) {
       if (finished) return;
       finished = true;
-      clearTimeout(timeout);
+      clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
       resolve(result);
     }
     const cancel = () => finish();
-    const timeout = setTimeout(cancel, 1800);
+    const timer = setTimeout(cancel, 1800);
     signal?.addEventListener("abort", cancel, { once: true });
     void getImageFaceLandmarker().then(model => {
       if (finished) return;
-      const context = createFaceContext();
-      finish(context ? { direction: detectFaceDirection(model, context, image, subject) } : undefined);
+      finish(detectFaceForFrame(model, image, { width: image.naturalWidth, height: image.naturalHeight }, pose));
     }).catch(cancel);
   });
+}
+
+export function createFaceContext() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = faceCropResolution;
+  return canvas.getContext("2d", { alpha: false });
 }

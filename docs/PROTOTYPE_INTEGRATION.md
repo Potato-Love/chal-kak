@@ -108,3 +108,9 @@
 - [Match Policy](https://github.com/Potato-Love/chal-kak/blob/feature/jiyun-web-prototype/web/match_policy_v4_7.js)
 - [One Cue Controller](https://github.com/Potato-Love/chal-kak/blob/feature/jiyun-web-prototype/web/one_cue_controller_v4_6.js)
 - [Reference Validator](https://github.com/Potato-Love/chal-kak/blob/feature/jiyun-web-prototype/web/reference_validator_v5_2.js)
+
+## 적응형 얼굴 가이드 적용
+
+`orientation_quality_v4_6.js`의 얼굴 Yaw 비율과 눈 선의 Roll 계산, `app.js`의 별도 얼굴 추론 주기를 참고했다. 현 구현은 픽셀 종횡비를 반영하고 Roll을 분리한 기하에서 Yaw와 Pitch 비율을 계산한다. 프로토타입의 행렬 Pitch는 이번 구현에 포함하지 않았다. 얼굴 방향의 필수 축을 읽지 못하면 보류하며 Pose 추정으로 대신하지 않는다.
+
+Face Landmarker의 독립 검출을 이미지 분석과 실시간·고정 프레임 분석에 사용한다. 신체가 있는 경우 작은 얼굴 검출을 돕는 Pose 기반 영역과 피사체 대응 검증을 사용한다. Blendshape는 좌우 각각을 읽어 양쪽 눈 목표만 비교한다. Face-only는 기존 두 모드, One Cue, Auto Shoot, Review 흐름을 공유한다. 구현의 초기 허용치와 셔터 계약은 [아키텍처](ARCHITECTURE.md#83-match-policy와-orientation-quality)를 참조한다.

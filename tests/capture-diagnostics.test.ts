@@ -72,7 +72,8 @@ describe("capture quality", () => {
 
   it("classifies confident eye cues and withholds uncertain results", () => {
     expect(classifyBlink(0.1, 0.2)).toBe("open");
-    expect(classifyBlink(0.8, 0.1)).toBe("closed");
+    expect(classifyBlink(0.8, 0.1)).toBe("unavailable");
+    expect(classifyBlink(0.8, 0.9)).toBe("closed");
     expect(classifyBlink(0.5, 0.45)).toBe("unavailable");
     expect(classifyBlink(0.9, undefined)).toBe("unavailable");
   });

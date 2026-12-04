@@ -4,7 +4,9 @@ const runtimeOrigin = "http://publication-validator.invalid";
 const maxDimension = 8192;
 const maxPixels = 32_000_000;
 const visionPath = resolve("node_modules/@mediapipe/tasks-vision");
-const modelPath = resolve("public/models/pose_landmarker_full.task");
+const faceRegionPath = resolve("src/lib/mediapipe/face-region.mjs");
+const poseModelPath = resolve("public/models/pose_landmarker_full.task");
+const faceModelPath = resolve("public/models/face_landmarker.task");
 const wasmAssets = new Set([
   "vision_wasm_internal.js",
   "vision_wasm_internal.wasm",
@@ -14,7 +16,8 @@ const wasmAssets = new Set([
   "vision_wasm_nosimd_internal.wasm",
 ]);
 const runtimeScript = `
-  import { FilesetResolver, PoseLandmarker } from "/vision.mjs";
+  import { FaceLandmarker, FilesetResolver, PoseLandmarker } from "/vision.mjs";
+  import { faceCropResolution, faceDetectionCrop, mapCroppedFaceLandmarks, normalizeFaceLandmarks } from "/face-region.mjs";
 
   async function detect() {
     const image = new Image();
@@ -29,15 +32,50 @@ const runtimeScript = `
       return { invalidImage: true };
     }
     const files = await FilesetResolver.forVisionTasks("/wasm");
-    const detector = await PoseLandmarker.createFromOptions(files, {
+    const poseDetector = await PoseLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: "/pose.task" },
       runningMode: "IMAGE",
       numPoses: 2,
     });
+    let pose;
     try {
-      return { width, height, landmarks: detector.detect(image).landmarks };
+      pose = poseDetector.detect(image);
     } finally {
-      detector.close();
+      poseDetector.close();
+    }
+    const faceDetector = await FaceLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: "/face.task" },
+      runningMode: "IMAGE",
+      numFaces: 2,
+      outputFaceBlendshapes: true,
+    });
+    try {
+      const frame = { width, height };
+      let face = faceDetector.detect(image);
+      let crop;
+      if (face.faceLandmarks.length === 0 && pose.landmarks.length === 1) {
+        crop = faceDetectionCrop({ frame, landmarks: pose.landmarks[0] });
+        if (crop) {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = faceCropResolution;
+          const context = canvas.getContext("2d", { alpha: false });
+          if (!context) throw new Error("Publication face canvas unavailable");
+          context.drawImage(image, crop.x, crop.y, crop.size, crop.size, 0, 0, canvas.width, canvas.height);
+          face = faceDetector.detect(canvas);
+        }
+      }
+      return {
+        width, height, landmarks: pose.landmarks, worldLandmarks: pose.worldLandmarks,
+        faceLandmarks: face.faceLandmarks.map(points => {
+          const mapped = crop ? mapCroppedFaceLandmarks(points, frame, crop) : points;
+          return normalizeFaceLandmarks(mapped).map(({ x, y, presence, visibility }) => ({ x, y, presence, visibility }));
+        }),
+        faceBlendshapes: face.faceLandmarks.map((_, index) => (face.faceBlendshapes[index]?.categories ?? [])
+          .filter(({ categoryName }) => categoryName === "eyeBlinkLeft" || categoryName === "eyeBlinkRight")
+          .map(({ categoryName, score }) => ({ categoryName, score }))),
+      };
+    } finally {
+      faceDetector.close();
     }
   }
 
@@ -77,12 +115,16 @@ export async function runPublicationBrowser(image, { executablePath, deadline, t
           });
         case "/detect.mjs":
           return route.fulfill({ contentType: "text/javascript", body: runtimeScript });
+        case "/face-region.mjs":
+          return route.fulfill({ contentType: "text/javascript", path: faceRegionPath });
         case "/vision.mjs":
           return route.fulfill({ contentType: "text/javascript", path: resolve(visionPath, "vision_bundle.mjs") });
         case "/input.jpg":
           return route.fulfill({ contentType: "image/jpeg", body: Buffer.from(image) });
         case "/pose.task":
-          return route.fulfill({ contentType: "application/octet-stream", path: modelPath });
+          return route.fulfill({ contentType: "application/octet-stream", path: poseModelPath });
+        case "/face.task":
+          return route.fulfill({ contentType: "application/octet-stream", path: faceModelPath });
       }
       const asset = path.slice("/wasm/".length);
       if (path.startsWith("/wasm/") && wasmAssets.has(asset)) {

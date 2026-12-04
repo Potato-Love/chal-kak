@@ -38,32 +38,39 @@ export function isPoseStable(before: PoseData, after: PoseData, indices: readonl
   });
 }
 
-interface StableWindow {
+export interface StableWindow<T> {
   readonly startedAt: number;
   readonly sampledAt: number;
-  readonly anchor: PoseData;
-  readonly previous: PoseData;
+  readonly anchor: T;
+  readonly previous: T;
 }
 
-interface AutoShootStep {
-  window: StableWindow | null;
+interface AutoShootStep<T> {
+  window: StableWindow<T> | null;
   countdown: number | null;
   shouldCapture: boolean;
+  anchor?: T;
 }
 
 /** A countdown can finish only on a fresh, eligible frame. */
 export function advanceAutoShoot(
-  window: StableWindow | null,
-  pose: PoseData | undefined,
-  sampledAt: number,
-  indices?: readonly number[],
-): AutoShootStep {
+  window: StableWindow<PoseData> | null, pose: PoseData | undefined, sampledAt: number, indices?: readonly number[],
+): AutoShootStep<PoseData>;
+export function advanceAutoShoot<T>(
+  window: StableWindow<T> | null, pose: T | undefined, sampledAt: number, stable: (a: T, b: T) => boolean,
+): AutoShootStep<T>;
+export function advanceAutoShoot<T>(
+  window: StableWindow<T> | null, pose: T | undefined, sampledAt: number,
+  stability?: readonly number[] | ((a: T, b: T) => boolean),
+): AutoShootStep<T> {
+  const stable = typeof stability === "function" ? stability :
+    (a: T, b: T) => isPoseStable(a as PoseData, b as PoseData, stability);
   if (!pose) return { window: null, countdown: null, shouldCapture: false };
   if (window && sampledAt <= window.sampledAt) {
     return { window: null, countdown: null, shouldCapture: false };
   }
   if (!window || sampledAt - window.sampledAt >= autoShootPolicy.maxSampleGapMs ||
-      !isPoseStable(window.anchor, pose, indices) || !isPoseStable(window.previous, pose, indices)) {
+      !stable(window.anchor, pose) || !stable(window.previous, pose)) {
     return {
       window: { startedAt: sampledAt, sampledAt, anchor: pose, previous: pose },
       countdown: null,
@@ -73,7 +80,7 @@ export function advanceAutoShoot(
 
   const elapsed = sampledAt - window.startedAt;
   const remaining = autoShootPolicy.holdMs + autoShootPolicy.countdownMs - elapsed;
-  if (remaining <= 0) return { window: null, countdown: null, shouldCapture: true };
+  if (remaining <= 0) return { window: null, countdown: null, shouldCapture: true, anchor: window.anchor };
   return {
     window: { ...window, sampledAt, previous: pose },
     countdown: elapsed >= autoShootPolicy.holdMs ? Math.ceil(remaining / 1_000) : null,

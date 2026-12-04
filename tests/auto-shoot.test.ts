@@ -26,13 +26,21 @@ describe("automatic shutter", () => {
     expect(feed(1_000)).toMatchObject({ countdown: 2, shouldCapture: false });
     expect(feed(2_000)).toMatchObject({ countdown: 1, shouldCapture: false });
     expect(feed(2_900)).toMatchObject({ countdown: 1, shouldCapture: false });
-    expect(feed(3_000)).toEqual({ window: null, countdown: null, shouldCapture: true });
+    expect(feed(3_000)).toEqual({ window: null, countdown: null, shouldCapture: true, anchor: pose() });
   });
 
   it("restarts the hold when movement accumulates even if adjacent frames look stable", () => {
     expect(isPoseStable(pose(), pose(0.003))).toBe(true);
     expect(isPoseStable(pose(), pose(0.03))).toBe(false);
     expect(feed(3_000, t => pose(t * 0.00003))).toMatchObject({ countdown: null, shouldCapture: false });
+  });
+
+  it("preserves the hold anchor for the final shutter frame", () => {
+    const step = feed(3_000, time => pose(time * 0.006 / 3_000));
+    expect(step.shouldCapture).toBe(true);
+    expect(step.anchor).toEqual(pose());
+    expect(isPoseStable(pose(0.006), pose(0.012))).toBe(true);
+    expect(isPoseStable(step.anchor!, pose(0.012))).toBe(false);
   });
 
   it("cancels on loss of a qualifying frame and requires a fresh hold", () => {

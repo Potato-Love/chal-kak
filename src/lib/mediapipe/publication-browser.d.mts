@@ -1,7 +1,17 @@
 import type { Landmark } from "../../types/pose";
+import type { FaceBlendshape } from "../../types/face";
+
+export interface PublicationImageResult {
+  width: number;
+  height: number;
+  landmarks: Landmark[][];
+  worldLandmarks: Landmark[][];
+  faceLandmarks: Landmark[][];
+  faceBlendshapes: FaceBlendshape[][];
+}
 
 export type PublicationBrowserResult =
-  | { width: number; height: number; landmarks: Landmark[][] }
+  | PublicationImageResult
   | { invalidImage: true }
   | { runtimeError: true };
 

@@ -1,55 +1,60 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { analyzeReference, hasCurrentReferenceAnalysis, referenceAnalysisVersion } from "../src/features/reference/reference-analysis";
-import { estimateReferenceFace } from "../src/lib/mediapipe/face-landmarker";
+import { analyzeReference, analyzeReferenceBlob, hasCurrentReferenceAnalysis, referenceAnalysisVersion } from "../src/features/reference/reference-analysis";
+import { estimateAdaptiveReferenceFace } from "../src/lib/mediapipe/face-landmarker";
 import { detectImagePose } from "../src/lib/mediapipe/image-pose-landmarker";
-import type { ReferenceData } from "../src/types/reference";
+import { validateReference } from "../src/features/reference/reference-validator";
+import type { Landmark } from "../src/types/pose";
 
-vi.mock("../src/lib/mediapipe/face-landmarker", () => ({ estimateReferenceFace: vi.fn() }));
+vi.mock("../src/lib/mediapipe/face-landmarker", () => ({ estimateAdaptiveReferenceFace: vi.fn() }));
 vi.mock("../src/lib/mediapipe/image-pose-landmarker", () => ({ detectImagePose: vi.fn() }));
-vi.mock("../src/features/reference/reference-validator", () => ({
-  validateReference: (id: string, analysisVersion: string): { ok: true; reference: ReferenceData } => ({
-    ok: true,
-    reference: {
-      id,
-      analysisVersion,
-      pose: { frame: { width: 400, height: 600 }, landmarks: [{ x: 0.5, y: 0.3 }, , { x: 0.45, y: 0.28 }, , , { x: 0.55, y: 0.28 }] as ReferenceData["pose"]["landmarks"] },
-      composition: {
-        centerX: 0.5, centerY: 0.5, width: 0.5, height: 0.5,
-        bounds: { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 },
-        margins: { left: 0.25, top: 0.25, right: 0.25, bottom: 0.25 },
-      },
-    },
-  }),
-}));
 
-afterEach(() => vi.unstubAllGlobals());
+const frame = { width: 400, height: 600 };
+const arm: Landmark[] = [];
+arm[11] = { x: 0.25, y: 0.5, visibility: 0.95 };
+arm[13] = { x: 0.50, y: 0.5, visibility: 0.95 };
+arm[15] = { x: 0.75, y: 0.5, visibility: 0.95 };
+const poseAnalysis = { landmarks: [arm.map(point => ({ ...point, z: 0, visibility: 0.95 }))], worldLandmarks: [], segmentationMasks: [], close: vi.fn() };
 
-it("retries a temporary face failure and caches a completed Reference estimate", async () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+function stubImage() {
   vi.stubGlobal("Image", class {
-    naturalWidth = 400;
-    naturalHeight = 600;
+    naturalWidth = frame.width;
+    naturalHeight = frame.height;
     async decode() {}
   });
-  vi.mocked(detectImagePose).mockResolvedValue({
-    landmarks: [], worldLandmarks: [], segmentationMasks: [], close: vi.fn(),
-  });
-  const direction = { yawProxy: 0, pitchProxy: 0.2, rollDegrees: 0 };
-  vi.mocked(estimateReferenceFace).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ direction });
-  const entry = { id: "face-retry", imageUrl: "/face-retry.jpg" };
+}
 
+it("retries a temporary face model failure without discarding valid body analysis", async () => {
+  stubImage();
+  vi.mocked(detectImagePose).mockResolvedValue(poseAnalysis);
+  vi.mocked(estimateAdaptiveReferenceFace).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ count: 0 });
+  const entry = { id: "face-retry", imageUrl: "/face-retry.jpg" };
   const fallback = await analyzeReference(entry);
   expect(fallback).toMatchObject({
     ok: true,
-    reference: { analysisVersion: referenceAnalysisVersion, faceAnalysis: "retry" },
+    reference: { analysisVersion: referenceAnalysisVersion, kind: "body", faceAnalysis: "retry" },
   });
   expect(fallback.ok && hasCurrentReferenceAnalysis(fallback.reference)).toBe(true);
   const completed = await analyzeReference(entry);
-  expect(completed).toMatchObject({
-    ok: true,
-    reference: { analysisVersion: referenceAnalysisVersion, faceDirection: direction },
-  });
-  expect(completed.ok && hasCurrentReferenceAnalysis(completed.reference)).toBe(true);
+  expect(completed).toMatchObject({ ok: true, reference: { faceAnalysis: "complete" } });
   expect(await analyzeReference(entry)).toEqual(completed);
-  expect(estimateReferenceFace).toHaveBeenCalledTimes(2);
+  expect(estimateAdaptiveReferenceFace).toHaveBeenCalledTimes(2);
   expect(detectImagePose).toHaveBeenCalledTimes(1);
+});
+
+it("uses a legacy analysis during temporary inference failure, then refreshes from the original", async () => {
+  stubImage();
+  const legacy = validateReference("arm", "pose-coverage-1", frame, [arm]);
+  if (!legacy.ok) throw new Error(legacy.message);
+  vi.mocked(detectImagePose).mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce(poseAnalysis);
+  vi.mocked(estimateAdaptiveReferenceFace).mockResolvedValue({ count: 0 });
+  const blob = new Blob(["jpeg"], { type: "image/jpeg" });
+  expect(await analyzeReferenceBlob("arm", blob, undefined, legacy.reference)).toEqual(legacy);
+  expect(await analyzeReferenceBlob("arm", blob, undefined, legacy.reference)).toMatchObject({
+    ok: true, reference: { id: "arm", analysisVersion: referenceAnalysisVersion, kind: "body", scope: { kind: "single-limb" } },
+  });
 });

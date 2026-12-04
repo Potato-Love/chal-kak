@@ -1,4 +1,6 @@
 import type { CaptureMode, CaptureResult } from "../../types/capture";
+import type { FaceComparisonSettings } from "../../types/face";
+import { faceComparisonSettings } from "../guidance/adaptive-match";
 import type { ReferenceSelection } from "../../types/reference";
 
 export type CaptureSession =
@@ -21,6 +23,7 @@ export type CaptureSession =
 export type CaptureSessionAction =
   | { type: "select"; selection: ReferenceSelection; ownerId?: string }
   | { type: "change-mode"; mode: CaptureMode }
+  | { type: "change-face-settings"; settings: FaceComparisonSettings }
   | { type: "discard-account-session"; attemptId: number }
   | { type: "begin-guest-review-sign-in"; attemptId: number }
   | { type: "claim-guest-review"; attemptId: number; ownerId: string }
@@ -61,6 +64,14 @@ export function reduceCaptureSession(
     case "change-mode":
       return session.phase === "ready" && session.selection.mode !== action.mode
         ? { ...session, selection: { ...session.selection, mode: action.mode } } : session;
+    case "change-face-settings": {
+      if (session.phase !== "ready") return session;
+      const selection = { ...session.selection, faceSettings: action.settings };
+      const settings = faceComparisonSettings(selection);
+      const previous = faceComparisonSettings(session.selection);
+      return settings.direction === previous.direction && settings.eyes === previous.eyes ? session :
+        { ...session, selection: { ...selection, faceSettings: settings } };
+    }
     case "capture": {
       const { photo, snapshot } = action.result;
       if (
@@ -73,6 +84,12 @@ export function reduceCaptureSession(
         return session;
       }
 
+      if (session.selection.reference.face) {
+        const settings = faceComparisonSettings(session.selection);
+        if (!snapshot.face || snapshot.face.settings.direction !== settings.direction || snapshot.face.settings.eyes !== settings.eyes) {
+          return session;
+        }
+      }
       return {
         phase: "review",
         attemptId: session.attemptId,

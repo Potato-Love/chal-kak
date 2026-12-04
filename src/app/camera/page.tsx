@@ -20,6 +20,7 @@ export default function CameraPage() {
       key={session.attemptId}
       selection={session.selection}
       onModeChange={mode => dispatch({ type: "change-mode", mode })}
+      onFaceSettingsChange={settings => dispatch({ type: "change-face-settings", settings })}
       onCapture={result => dispatch({ type: "capture", attemptId: session.attemptId, result })}
     />
   );

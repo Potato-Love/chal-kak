@@ -14,9 +14,11 @@ const nextConfig: NextConfig = {
     "/api/references/validate-publication": [
       "./node_modules/playwright-core/**/*",
       "./src/lib/mediapipe/publication-browser.mjs",
+      "./src/lib/mediapipe/face-region.mjs",
       "./node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
       "./node_modules/@mediapipe/tasks-vision/wasm/*",
       "./public/models/pose_landmarker_full.task",
+      "./public/models/face_landmarker.task",
     ],
   },
   async headers() {

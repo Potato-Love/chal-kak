@@ -2,6 +2,8 @@ import type { FaceLandmarkerResult } from "@mediapipe/tasks-vision";
 import type { EyeStatus } from "../../types/capture-diagnostics";
 import type { FaceDirection, PoseData } from "../../types/pose";
 import { faceSubject, readFaceDirection } from "../../features/orientation/face-direction";
+import { normalizeFaceLandmarks } from "./face-region.mjs";
+import { faceAnalysisPolicy } from "../../features/orientation/face-analysis";
 import { getImageFaceLandmarker } from "./face-landmarker";
 
 const faceWaitMs = 1800;
@@ -9,8 +11,8 @@ const faceWaitMs = 1800;
 export function classifyBlink(left: number | undefined, right: number | undefined): EyeStatus {
   if (left === undefined || right === undefined || !Number.isFinite(left) || !Number.isFinite(right) ||
       left < 0 || right < 0 || left > 1 || right > 1) return "unavailable";
-  if (Math.max(left, right) >= 0.66) return "closed";
-  return Math.max(left, right) <= 0.35 ? "open" : "unavailable";
+  if (Math.min(left, right) >= faceAnalysisPolicy.closedBlinkMin) return "closed";
+  return Math.max(left, right) <= faceAnalysisPolicy.openBlinkMax ? "open" : "unavailable";
 }
 
 interface CaptureFace {
@@ -79,7 +81,7 @@ export function estimateCaptureFace(
       if (detected.faceLandmarks.length !== 1) return abort();
       finish({
         eyes: readEyes(detected, crop, subject),
-        direction: measureDirection ? readFaceDirection(detected.faceLandmarks[0], crop, subject) : undefined,
+        direction: measureDirection ? readFaceDirection(normalizeFaceLandmarks(detected.faceLandmarks[0]), crop, subject) : undefined,
       });
     }).catch(abort);
   });

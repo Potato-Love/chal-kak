@@ -1,23 +1,11 @@
-import type { FaceDirection, Landmark, PoseData } from "../../types/pose";
-import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
+import type { FaceDirection, Landmark } from "../../types/pose";
+import { matchPolicy } from "../matching/match-policy";
 
 const faceIntervalMs = 320;
 const faceMaxAgeMs = 500;
 
-export function faceSubject({ landmarks, frame }: PoseData) {
-  const [nose, leftEye, rightEye] = [landmarks[0], landmarks[2], landmarks[5]];
-  if (![nose, leftEye, rightEye].every(point => inFrame(point)) || !usableLandmark(nose, 0.65) || !usableLandmark(leftEye, 0.65) ||
-      !usableLandmark(rightEye, 0.65)) return;
-  const { width, height } = frame;
-  const eyeGap = Math.hypot((leftEye.x - rightEye.x) * width, (leftEye.y - rightEye.y) * height);
-  if (!Number.isFinite(eyeGap) || eyeGap < 10 || nose.x <= 0 || nose.x >= 1 ||
-      nose.y <= 0 || nose.y >= 1 || Math.min(width, height) < 64) return;
-  return {
-    x: nose.x * width, y: nose.y * height, eyeGap, width, height,
-    eyeX: (leftEye.x + rightEye.x) * width / 2,
-    eyeY: (leftEye.y + rightEye.y) * height / 2,
-  };
-}
+import { faceSubject } from "../../lib/mediapipe/face-region.mjs";
+export { faceSubject };
 
 type FaceSubject = NonNullable<ReturnType<typeof faceSubject>>;
 

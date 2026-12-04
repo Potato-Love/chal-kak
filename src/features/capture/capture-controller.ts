@@ -1,9 +1,9 @@
 import type { CaptureResult, MatchSnapshot } from "../../types/capture";
 import type { PoseData } from "../../types/pose";
-import type { ReferenceSelection } from "../../types/reference";
+import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { estimateCaptureFace } from "../../lib/mediapipe/capture-face";
 import { guideFrame, poseInOutputFrame } from "../composition/composition-matcher";
-import { evaluateLiveMatch } from "../guidance/live-match";
+import { adaptiveCapturePolicy, evaluateAdaptiveMatch, stableAdaptiveFrame } from "../guidance/adaptive-match";
 import { compareOrientation } from "../orientation/orientation-analyzer";
 import { compareBodyLocal3D } from "../pose/body-local-3d-comparator";
 import { estimateCaptureSharpness } from "./sharpness";
@@ -11,7 +11,7 @@ import { estimateCaptureSharpness } from "./sharpness";
 const jpegQuality = 0.95;
 
 export function canCapture(video: HTMLVideoElement | null): video is HTMLVideoElement {
-  return !!video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+  return !!video && !video.paused && !video.ended && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
 }
 
 function contextFor(canvas: HTMLCanvasElement) {
@@ -29,8 +29,42 @@ function encodeJpeg(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+function waitForNewFrame(video: HTMLVideoElement, time: number, deadline: number, signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    let timer: ReturnType<typeof setTimeout>;
+    let frameCallback: number | undefined;
+    function finish(ready: boolean) {
+      clearTimeout(timer);
+      clearTimeout(expiry);
+      if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback);
+      signal.removeEventListener("abort", abort);
+      resolve(ready);
+    }
+    const abort = () => finish(false);
+    const isActive = () => !signal.aborted && !document.hidden && canCapture(video) && performance.now() < deadline;
+    function poll() {
+      if (!isActive()) return finish(false);
+      if (video.currentTime !== time) return finish(true);
+      timer = setTimeout(poll, 25);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    const expiry = setTimeout(abort, Math.max(0, deadline - performance.now()));
+    timer = setTimeout(() => {
+      if (!isActive()) return finish(false);
+      if (typeof video.requestVideoFrameCallback === "function") {
+        frameCallback = video.requestVideoFrameCallback(() => {
+          frameCallback = undefined;
+          finish(isActive());
+        });
+      } else {
+        poll();
+      }
+    }, 100);
+  });
+}
+
 export async function capturePhoto({
-  video, selection, mirror, signal, capturedAtMs, analyze, acceptFrame,
+  video, selection, mirror, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, onEyeRetry,
 }: {
   video: HTMLVideoElement;
   selection: ReferenceSelection;
@@ -38,7 +72,10 @@ export async function capturePhoto({
   signal: AbortSignal;
   capturedAtMs: number;
   analyze: (frame: HTMLCanvasElement) => PoseData | undefined;
-  acceptFrame?: (match: ReturnType<typeof evaluateLiveMatch>, pose?: PoseData) => boolean;
+  acceptFrame?: (match: ReturnType<typeof evaluateAdaptiveMatch>, pose?: PoseData) => boolean;
+  analyzeFrame?: (frame: HTMLCanvasElement) => FrameAnalysis | undefined;
+  onEyeRetry?: (waiting: boolean) => void;
+  acceptAnalysis?: (match: ReturnType<typeof evaluateAdaptiveMatch>, analysis?: FrameAnalysis) => boolean;
 }): Promise<CaptureResult | undefined> {
   if (signal.aborted) return;
   if (!canCapture(video)) throw new Error("Camera frame unavailable");
@@ -46,12 +83,39 @@ export async function capturePhoto({
   const frame = document.createElement("canvas");
   frame.width = video.videoWidth;
   frame.height = video.videoHeight;
-  contextFor(frame).drawImage(video, 0, 0);
-
+  const frameContext = contextFor(frame);
   const { reference, mode } = selection;
-  const pose = analyze(frame);
-  const match = evaluateLiveMatch(reference, pose, mode);
-  if (acceptFrame && !acceptFrame(match, pose)) return;
+  const automatic = !!(acceptFrame || acceptAnalysis);
+  const deadline = performance.now() + adaptiveCapturePolicy.eyeRetryMs;
+  let frameAtMs = capturedAtMs;
+  let previous: FrameAnalysis | undefined;
+  let previousAt = performance.now();
+  let analysis: FrameAnalysis | undefined;
+  let match: ReturnType<typeof evaluateAdaptiveMatch>;
+  while (true) {
+    const videoTime = video.currentTime;
+    const startedAt = performance.now();
+    frameContext.drawImage(video, 0, 0);
+    analysis = analyzeFrame ? analyzeFrame(frame) : { pose: analyze(frame) };
+    match = evaluateAdaptiveMatch(selection, analysis);
+    if (signal.aborted || (automatic && document.hidden)) return;
+    if (acceptFrame && !acceptFrame(match, analysis?.pose)) return;
+    if (acceptAnalysis && !acceptAnalysis(match, analysis)) return;
+    if (automatic && performance.now() - startedAt >= adaptiveCapturePolicy.maxSampleGapMs) return;
+    if (previous && (!analysis || startedAt - previousAt >= adaptiveCapturePolicy.maxSampleGapMs ||
+        !stableAdaptiveFrame(selection, previous, analysis) || performance.now() >= deadline)) return;
+    if (!automatic || !match.settings.eyes || match.eyes === "matched") {
+      if (previous) onEyeRetry?.(false);
+      break;
+    }
+    onEyeRetry?.(true);
+    previous = analysis;
+    previousAt = startedAt;
+    if (!await waitForNewFrame(video, videoTime, deadline, signal)) return;
+    if (video.videoWidth !== frame.width || video.videoHeight !== frame.height) return;
+    frameAtMs = Date.now();
+  }
+  const pose = analysis?.multipleSubjects ? undefined : analysis?.pose;
   const { status, poseAssessment, compositionAssessment } = match;
 
   const output = document.createElement("canvas");
@@ -76,7 +140,7 @@ export async function capturePhoto({
   const snapshot: MatchSnapshot = structuredClone({
     referenceId: reference.id,
     mode,
-    capturedAtMs,
+    capturedAtMs: frameAtMs,
     mirrored: mirror,
     status,
     scope: match.scope,
@@ -89,6 +153,10 @@ export async function capturePhoto({
       },
     } : poseAssessment,
     composition: mode === "full-composition" ? compositionAssessment : undefined,
+    face: reference.face ? {
+      kind: reference.kind ?? "hybrid", settings: match.settings, axes: match.axes,
+      direction: match.faceDirection, eyes: match.eyes, targetEyes: match.targetEyes, currentEyes: match.currentEyes,
+    } : undefined,
   });
   const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
   const visiblePose = poseInOutputFrame(pose);
@@ -97,7 +165,10 @@ export async function capturePhoto({
     : "unavailable";
   const [photo, face] = await Promise.all([
     encodeJpeg(output),
-    estimateCaptureFace(frame, visiblePose, !!reference.faceDirection, signal),
+    reference.face
+      ? Promise.resolve({ direction: undefined, eyes: match.currentEyes === "closed" || match.currentEyes === "open"
+        ? match.currentEyes : "unavailable" as const })
+      : estimateCaptureFace(frame, visiblePose, !!reference.faceDirection, signal),
   ]);
   if (signal.aborted) return;
   const direction = compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: face.direction });

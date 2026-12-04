@@ -1,17 +1,15 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useState, type RefObject } from "react";
-import type { ReferenceSelection } from "../../../types/reference";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
+import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference";
 import type { MatchStatus } from "../../../types/matching";
-import type { PoseData } from "../../../types/pose";
-import { guideFrame, poseInOutputFrame } from "../../composition/composition-matcher";
-import { evaluateLiveMatch } from "../../guidance/live-match";
+import { guideFrame } from "../../composition/composition-matcher";
+import {
+  adaptiveCapturePolicy, buildAdaptiveGuidance, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame,
+} from "../../guidance/adaptive-match";
 import { captureVoiceCue } from "../../guidance/capture-feedback";
-import { buildGuidanceCandidates } from "../../guidance/guidance-engine";
 import { usableLandmark } from "../../matching/match-policy";
 import { poseAngles, poseSegments } from "../../pose/pose-matcher";
-import { faceSubject } from "../../orientation/face-direction";
-import { compareOrientation, headPitchCorrection } from "../../orientation/orientation-analyzer";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
 import { useGuidanceCue } from "../use-guidance-cue";
@@ -39,7 +37,7 @@ interface GuideProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   selection: ReferenceSelection;
   mirror: boolean;
-  analysisRef: RefObject<((frame: HTMLCanvasElement) => PoseData | undefined) | null>;
+  analysisRef: RefObject<((frame: HTMLCanvasElement) => FrameAnalysis | undefined) | null>;
   autoEnabled: boolean;
   paused: boolean;
   voiceEnabled: boolean;
@@ -47,7 +45,8 @@ interface GuideProps {
   autoRejected: boolean;
   updateVoice: (cue?: VoiceCue) => void;
   stopVoice: () => void;
-  onAutoCapture: (pose: PoseData) => void;
+  onLiveAnalysis: (analysis?: FrameAnalysis, sampledAt?: number) => void;
+  onAutoCapture: (sample: FrameAnalysis, anchor: FrameAnalysis) => void;
 }
 
 export function CameraGuide(props: GuideProps) {
@@ -62,35 +61,47 @@ export function CameraGuide(props: GuideProps) {
 }
 
 function CameraGuideAttempt({
-  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, capturing, autoRejected, updateVoice, stopVoice, onAutoCapture, onRetry,
+  videoRef, selection, mirror, analysisRef, autoEnabled, paused, voiceEnabled, capturing, autoRejected, updateVoice, stopVoice, onAutoCapture, onLiveAnalysis, onRetry,
 }: GuideProps & { onRetry: () => void }) {
   const { mode, reference } = selection;
   const compositionMode = mode === "full-composition";
-  const { countdown, feedback, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, reference.scope?.joints);
+  const faceOnly = reference.kind === "face-only";
+  const stable = useCallback((a: FrameAnalysis, b: FrameAnalysis) => stableAdaptiveFrame(selection, a, b), [selection]);
+  const { countdown, feedback, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, stable);
   const guidance = useGuidanceCue(countdown !== null || paused || capturing, mirror);
-  const { result: live, analyze } = useLivePose(videoRef, !!reference.faceDirection, sample => {
+  const eyeMismatch = useRef<ReturnType<typeof observeEyeCue>>(undefined);
+  const lastAutoFace = useRef<number | undefined>(undefined);
+  const faceSettings = faceComparisonSettings(selection);
+  const wantsFace = faceSettings.direction || faceSettings.eyes;
+  const { result: live, analyze } = useLivePose(videoRef, !faceOnly, wantsFace, paused, sample => {
     if (!sample) {
+      onLiveAnalysis();
+      eyeMismatch.current = undefined;
+      lastAutoFace.current = undefined;
       guidance.reset();
       observe(undefined, performance.now());
       return;
     }
-    const { pose, face, sampledAt } = sample;
-    const match = evaluateLiveMatch(reference, pose, mode);
-    observe(match.autoShootMatch ? pose : undefined, sampledAt);
+    const { analysis, sampledAt } = sample;
+    onLiveAnalysis(analysis, sampledAt);
+    const match = evaluateAdaptiveMatch(selection, analysis);
+    const faceTime = analysis.faceSampledAt;
+    if (!match.autoShootMatch) {
+      lastAutoFace.current = undefined;
+      observe(undefined, sampledAt);
+    } else if (!match.settings.direction || faceTime !== lastAutoFace.current) {
+      lastAutoFace.current = faceTime;
+      observe(analysis, sampledAt);
+    }
+    eyeMismatch.current = observeEyeCue(eyeMismatch.current, match, match.currentEyes ? faceTime ?? sampledAt : sampledAt);
     if (paused || capturing || countdown !== null) return;
-    const visiblePose = poseInOutputFrame(pose);
-    const currentFace = visiblePose && faceSubject(visiblePose) ? face : undefined;
-    guidance.sample(buildGuidanceCandidates({
-      pose, match, mode, mirror, requireFraming: compositionMode || autoEnabled,
-      orientation: {
-        ...compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: currentFace }),
-        headCorrection: headPitchCorrection(reference.faceDirection, currentFace),
-      },
-    }), sampledAt);
+    const eyeIssue = eyeMismatch.current;
+    const sustained = !!eyeIssue && eyeIssue.sampledAt - eyeIssue.since >= adaptiveCapturePolicy.eyeCueHoldMs;
+    guidance.sample(buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained), sampledAt);
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
-  const current = live.phase === "tracking" ? live.pose : undefined;
-  const match = evaluateLiveMatch(reference, current, mode);
+  const current = live.phase === "tracking" ? live.analysis : undefined;
+  const match = evaluateAdaptiveMatch(selection, current);
   const eligibleMatch = autoEnabled ? match.autoShootMatch : match.status === "matched";
   const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, feedback, autoRejected);
   const correction = guidance.voiceCue;
@@ -112,13 +123,15 @@ function CameraGuideAttempt({
     ...poseAngles.filter(([key]) => scope.angles.includes(key)).flatMap(([, a, b, c]) => [[a, b], [b, c]]),
   ] : connections;
   const highlighted = guidance.cue?.part ? cueJoints[guidance.cue.part] : undefined;
+  const faceGuideEyeLine = (compositionMode ? match.targetFace : match.currentFace)?.eyeLine;
+  const targetEyeLine = match.targetFace?.eyeLine;
   const color = highlighted || match.pose === "matched" ? "#6ee7a5" : "#facc62";
 
   return (
     <>
       <svg
         aria-hidden="true"
-        data-testid="target-skeleton"
+        data-testid={faceOnly ? "target-face-guide" : "target-skeleton"}
         viewBox={`0 0 ${width} ${height}`}
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", transform: mirror ? "scaleX(-1)" : undefined }}
       >
@@ -131,7 +144,17 @@ function CameraGuideAttempt({
             matched={match.composition === "matched"}
           />
         )}
-        <g stroke={color} fill={color} strokeWidth="3" strokeLinecap="round">
+        {faceOnly && faceGuideEyeLine && targetEyeLine && (
+          <g fill="none" stroke={match.faceDirection === "matched" ? "#6ee7a5" : "#facc62"} strokeWidth="2" strokeLinecap="round">
+            <FaceAxes centerX={(faceGuideEyeLine[0].x + faceGuideEyeLine[1].x) * width / 2}
+              centerY={(faceGuideEyeLine[0].y + faceGuideEyeLine[1].y) * height / 2}
+              length={Math.max(12, Math.hypot((faceGuideEyeLine[1].x - faceGuideEyeLine[0].x) * width,
+                (faceGuideEyeLine[1].y - faceGuideEyeLine[0].y) * height) / 2)}
+              angle={Math.atan2((targetEyeLine[1].y - targetEyeLine[0].y) * height,
+                (targetEyeLine[1].x - targetEyeLine[0].x) * width) * 180 / Math.PI} />
+          </g>
+        )}
+        {!faceOnly && <g stroke={color} fill={color} strokeWidth="3" strokeLinecap="round">
           {visibleConnections.filter(([from, to], index) => visibleConnections.findIndex(([a, b]) => a === from && b === to) === index).map(([from, to]) => {
             if (reference.scope && (!reference.scope.joints.includes(from) || !reference.scope.joints.includes(to))) return null;
             const a = points[from];
@@ -147,7 +170,7 @@ function CameraGuideAttempt({
             const warning = highlighted?.includes(index) ? "#facc62" : undefined;
             return <circle key={index} cx={point.x * width} cy={point.y * height} r="2.5" fill={warning} stroke={warning} />;
           })}
-        </g>
+        </g>}
       </svg>
       {countdown !== null && (
         <div
@@ -168,18 +191,20 @@ function CameraGuideAttempt({
       )}
       <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-xs text-white">
         <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 rounded-3xl bg-black/75 px-3 py-2">
-          {live.phase === "loading" && <span role="status">포즈 분석을 준비하고 있습니다.</span>}
+          {live.phase === "loading" && <span role="status">촬영 분석을 준비하고 있습니다.</span>}
           {live.phase === "waiting-frame" && <span role="status">새 카메라 영상을 기다리고 있습니다.</span>}
           {live.phase === "error" && (
             <>
-              <span role="alert">실시간 포즈 분석을 시작하지 못했습니다.</span>
+              <span role="alert">실시간 촬영 분석을 시작하지 못했습니다.</span>
               <button type="button" onClick={onRetry} className="min-h-11 px-2 underline">분석 다시 시도</button>
             </>
           )}
           {live.phase === "tracking" && (
             <>
-              <span>자세 · {labels[match.pose]}</span>
-              {compositionMode && <span>구도 · {labels[match.composition]}</span>}
+              {!faceOnly && <span>자세 · {labels[match.pose]}</span>}
+              {match.faceDirection !== "excluded" && match.faceDirection !== "disabled" &&
+                <span>얼굴 방향 · {labels[match.faceDirection]}</span>}
+              {compositionMode && <span>{faceOnly ? "얼굴 구도" : "구도"} · {labels[match.composition]}</span>}
             </>
           )}
         </div>
@@ -213,6 +238,19 @@ function CompositionFrame({ left, top, width, height, matched }: {
             M ${right - corner} ${bottom} H ${right} V ${bottom - corner}`}
         strokeWidth="2.5"
       />
+    </g>
+  );
+}
+function FaceAxes({ centerX, centerY, length, angle }: {
+  centerX: number;
+  centerY: number;
+  length: number;
+  angle: number;
+}) {
+  return (
+    <g transform={`translate(${centerX} ${centerY}) rotate(${angle})`}>
+      <line x1={-length} x2={length} y1={0} y2={0} />
+      <line x1={0} x2={0} y1={-length * 0.75} y2={length * 1.4} strokeDasharray="4 4" />
     </g>
   );
 }

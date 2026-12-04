@@ -11,12 +11,15 @@ function serverConfig() {
   return { url, secret };
 }
 
-export function getSupabaseServerClient() {
+export function getSupabaseServerClient(signal?: AbortSignal) {
   const config = serverConfig();
   if (!config) return;
 
-  serverClient ??= createClient(config.url, config.secret, {
+  const create = () => createClient(config.url, config.secret, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    ...(signal && { global: { fetch: (input, init) => fetch(input, { ...init, signal }) } }),
   });
+  if (signal) return create();
+  serverClient ??= create();
   return serverClient;
 }

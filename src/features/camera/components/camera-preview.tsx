@@ -3,11 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaptureResult } from "../../../types/capture";
-import type { PoseData } from "../../../types/pose";
-import type { ReferenceSelection } from "../../../types/reference";
+import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference";
 import { canCapture, capturePhoto } from "../../capture/capture-controller";
+import { adaptiveCapturePolicy, evaluateAdaptiveMatch, faceComparisonSettings, stableAdaptiveFrame } from "../../guidance/adaptive-match";
 import { useVoiceGuidance } from "../../guidance/voice-guidance";
-import { isPoseStable } from "../../capture/auto-shoot";
 import { CameraGuide } from "./camera-guide";
 import { openCameraPreview, type ActiveCamera, type CameraRequest } from "../camera-controller";
 
@@ -22,9 +21,16 @@ function cameraMessage(error: unknown) {
   return "카메라를 열지 못했습니다. 다시 시도해 주세요.";
 }
 
-export function CameraPreview({ selection, onModeChange, onCapture }: {
+interface PendingCapture {
+  controller: AbortController;
+  automatic: boolean;
+  checkRetry?: (analysis?: FrameAnalysis, sampledAt?: number) => boolean;
+}
+
+export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, onCapture }: {
   selection: ReferenceSelection;
   onModeChange: (mode: ReferenceSelection["mode"]) => void;
+  onFaceSettingsChange: (settings: NonNullable<ReferenceSelection["faceSettings"]>) => void;
   onCapture: (result: CaptureResult) => void;
 }) {
   const [mirror, setMirror] = useState(false);
@@ -46,8 +52,8 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
   const [guidancePaused, setGuidancePaused] = useState(false);
   const voice = useVoiceGuidance();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const analysisRef = useRef<((frame: HTMLCanvasElement) => PoseData | undefined) | null>(null);
-  const pendingCapture = useRef<{ controller: AbortController; automatic: boolean } | null>(null);
+  const analysisRef = useRef<((frame: HTMLCanvasElement) => FrameAnalysis | undefined) | null>(null);
+  const pendingCapture = useRef<PendingCapture | null>(null);
   const autoRequested = useRef(false);
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -92,13 +98,27 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
       setCapturing(false);
     };
     const onVisibility = () => {
-      if (document.hidden) cancelPendingAuto();
+      if (document.hidden) {
+        cancelPendingAuto();
+      } else if (track && (!video.srcObject || video.ended)) {
+        onTrackEnded();
+      } else if (video.paused) {
+        autoRequested.current = false;
+        setAutoEnabled(false);
+        setStatus(current => current.kind === "ready"
+          ? { ...current, kind: "awaiting-playback" }
+          : current);
+      }
     };
     const onHistory = () => {
       autoRequested.current = false;
       setAutoEnabled(false);
-      cancelPendingAuto();
+      pendingCapture.current?.controller.abort();
+      pendingCapture.current = null;
+      setCapturing(false);
     };
+    video.addEventListener("pause", cancelPendingAuto);
+    video.addEventListener("ended", cancelPendingAuto);
     window.addEventListener("pagehide", stop);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("popstate", onHistory);
@@ -132,6 +152,8 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
       }
     });
     return () => {
+      video.removeEventListener("pause", cancelPendingAuto);
+      video.removeEventListener("ended", cancelPendingAuto);
       window.removeEventListener("pagehide", stop);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("popstate", onHistory);
@@ -178,28 +200,36 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
     });
   }
 
-  async function takePhoto(capturedAtMs: number, autoPose?: PoseData) {
+  async function takePhoto(capturedAtMs: number, automatic?: { sample: FrameAnalysis; anchor: FrameAnalysis }) {
     if (pendingCapture.current || status.kind !== "ready" || document.hidden) return;
     const video = videoRef.current;
-    if (autoPose && (!autoRequested.current || !video || video.paused || video.ended)) return;
+    if (automatic && (!autoRequested.current || !video || video.paused || video.ended)) return;
     if (!canCapture(video)) {
-      if (!autoPose) setCaptureError(true);
+      if (!automatic) setCaptureError(true);
       return;
     }
 
-    if (!autoPose) requestAuto(false);
+    if (!automatic) requestAuto(false);
     else setAutoRejected(false);
     const controller = new AbortController();
-    pendingCapture.current = { controller, automatic: !!autoPose };
+    const pending: PendingCapture = { controller, automatic: !!automatic };
+    const acceptable: Parameters<typeof capturePhoto>[0]["acceptAnalysis"] = automatic ? (match, analysis) =>
+      match.autoShootMatch && !!analysis && stableAdaptiveFrame(selection, automatic.sample, analysis) &&
+      stableAdaptiveFrame(selection, automatic.anchor, analysis) : undefined;
+    pendingCapture.current = pending;
     setCapturing(true);
     setCaptureError(false);
     try {
       const result = await capturePhoto({
         video, selection, mirror, signal: controller.signal, capturedAtMs,
-        analyze: frame => analysisRef.current?.(frame),
-        acceptFrame: autoPose ? (match, pose) =>
-          match.autoShootMatch && !!pose && isPoseStable(autoPose, pose, selection.reference.scope?.joints)
-          : undefined,
+        analyze: frame => analysisRef.current?.(frame)?.pose,
+        analyzeFrame: frame => analysisRef.current?.(frame),
+        acceptAnalysis: acceptable,
+        onEyeRetry: waiting => {
+          pending.checkRetry = waiting && acceptable ? (analysis, sampledAt) =>
+            sampledAt !== undefined && performance.now() - sampledAt < adaptiveCapturePolicy.maxSampleGapMs &&
+            acceptable(evaluateAdaptiveMatch(selection, analysis), analysis) : undefined;
+        },
       });
       if (controller.signal.aborted) return;
       if (result) {
@@ -208,19 +238,31 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
       }
       pendingCapture.current = null;
       setCapturing(false);
-      if (autoPose && autoRequested.current) {
-        setAutoRejected(true);
-        clearTimeout(rejectionTimer.current);
-        rejectionTimer.current = setTimeout(() => setAutoRejected(false), 1_800);
-      }
+      if (automatic) announceAutoRejection();
     } catch {
       if (!controller.signal.aborted) {
         pendingCapture.current = null;
         setCapturing(false);
         setCaptureError(true);
-        if (autoPose) requestAuto(false);
+        if (automatic) requestAuto(false);
       }
     }
+  }
+
+  function announceAutoRejection() {
+    if (!autoRequested.current) return;
+    setAutoRejected(true);
+    clearTimeout(rejectionTimer.current);
+    rejectionTimer.current = setTimeout(() => setAutoRejected(false), 1_800);
+  }
+
+  function observeEyeRetry(analysis?: FrameAnalysis, sampledAt?: number) {
+    const pending = pendingCapture.current;
+    if (!pending?.checkRetry || pending.checkRetry(analysis, sampledAt)) return;
+    pending.controller.abort();
+    pendingCapture.current = null;
+    setCapturing(false);
+    announceAutoRejection();
   }
 
   function leaveCamera() {
@@ -231,6 +273,19 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
 
   const ready = status.kind === "ready";
   const referenceLabel = selection.relation?.label ?? "선택한 레퍼런스";
+  const face = selection.reference.face;
+  const faceOnly = selection.reference.kind === "face-only";
+  const faceSettings = faceComparisonSettings(selection);
+  const canCompareDirection = !!face && Object.values(face.direction).some(Number.isFinite);
+  const canCompareEyes = !!face && (face.eyes === "open" || face.eyes === "closed");
+
+  function changeFaceSetting(setting: keyof typeof faceSettings, checked: boolean) {
+    if (!ready || pendingCapture.current || (setting === "direction" && (faceOnly || !canCompareDirection)) ||
+      (setting === "eyes" && !canCompareEyes)) return;
+    requestAuto(false);
+    voice.stop();
+    onFaceSettingsChange({ ...faceSettings, [setting]: checked });
+  }
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-white text-neutral-900">
@@ -262,12 +317,15 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
           aria-label="카메라 미리보기"
           className={`block h-full w-full object-cover ${mirror ? "-scale-x-100" : ""}`}
           muted
+          onPlaying={() => setStatus(current => current.kind === "awaiting-playback"
+            ? { ...current, kind: "ready" }
+            : current)}
           autoPlay
           playsInline
         />
         {status.kind === "ready" && (
           <CameraGuide
-            key={selection.mode}
+            key={`${selection.mode}:${faceSettings.direction}:${faceSettings.eyes}`}
             videoRef={videoRef}
             selection={selection}
             mirror={mirror}
@@ -279,7 +337,8 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
             stopVoice={voice.stop}
             capturing={capturing}
             autoRejected={autoRejected}
-            onAutoCapture={pose => { void takePhoto(Date.now(), pose); }}
+            onLiveAnalysis={observeEyeRetry}
+            onAutoCapture={(sample, anchor) => { void takePhoto(Date.now(), { sample, anchor }); }}
           />
         )}
         {status.kind === "requesting" && (
@@ -318,12 +377,28 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
             <button key={mode} type="button" aria-pressed={selection.mode === mode} disabled={!ready || capturing} onClick={() => {
               if (pendingCapture.current || selection.mode === mode) return;
               requestAuto(false);
+              voice.stop();
               onModeChange(mode);
             }} className="min-h-11 rounded-full px-4 text-sm font-semibold text-neutral-500 aria-pressed:bg-neutral-100 aria-pressed:text-neutral-900 disabled:opacity-50">
               {label}
             </button>
           ))}
         </div>
+        {face && <fieldset className="mt-2 flex flex-wrap gap-x-4 text-sm text-neutral-700">
+          <legend className="sr-only">얼굴 비교 설정</legend>
+          <label className="flex min-h-11 items-center gap-2 has-disabled:text-neutral-500">
+            <input type="checkbox" checked={faceSettings.direction}
+              disabled={!ready || capturing || faceOnly || !canCompareDirection}
+              onChange={event => changeFaceSetting("direction", event.target.checked)} className="size-4 accent-neutral-900" />
+            얼굴 방향{faceOnly ? " (필수)" : !canCompareDirection ? " (분석 불가)" : ""}
+          </label>
+          <label className="flex min-h-11 items-center gap-2 has-disabled:text-neutral-500">
+            <input type="checkbox" checked={faceSettings.eyes}
+              disabled={!ready || capturing || !canCompareEyes}
+              onChange={event => changeFaceSetting("eyes", event.target.checked)} className="size-4 accent-neutral-900" />
+            눈 상태{!canCompareEyes ? " (비교 대상 아님)" : ""}
+          </label>
+        </fieldset>}
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 pt-4">
           <Link href="/" replace onNavigate={leaveCamera} aria-label={`레퍼런스 바꾸기 · ${referenceLabel}`} className="flex w-fit max-w-full flex-col items-center gap-1.5 text-xs font-medium text-neutral-600">
             <ReferenceThumbnail image={selection.previewImage} />
@@ -333,7 +408,12 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
             <span className="size-full rounded-full bg-neutral-900" aria-hidden="true" />
           </button>
           <div className="flex justify-end gap-0.5">
-            <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={mirror} disabled={!ready || capturing} onClick={() => setMirror(value => !value)} className={`${controlClass} flex-col gap-1 text-xs`}>
+            <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={mirror} disabled={!ready || capturing} onClick={() => {
+              if (pendingCapture.current) return;
+              requestAuto(false);
+              voice.stop();
+              setMirror(value => !value);
+            }} className={`${controlClass} flex-col gap-1 text-xs`}>
               <CameraIcon name="mirror" />
               미러
             </button>
@@ -348,9 +428,11 @@ export function CameraPreview({ selection, onModeChange, onCapture }: {
           {ready && status.camera.facing && (
             <p className="sr-only">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>
           )}
-          {ready && autoEnabled && !capturing && <p>레퍼런스에 보이는 부위를 화면에 넣고 자세를 잠시 유지해 주세요.</p>}
+          {ready && autoEnabled && !capturing && <p>{faceOnly
+            ? "얼굴을 화면에 넣고 고개 방향을 잠시 유지해 주세요."
+            : "레퍼런스에 보이는 부위를 화면에 넣고 자세를 잠시 유지해 주세요."}</p>}
           {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}
-          {voice.failed && <p role="status">음성 안내를 재생할 수 없습니다. 음성 버튼을 다시 누르거나 화면 안내를 확인해 주세요.</p>}
+          {voice.failed && <p role="status">음성 안내를 재생할 수 없습니다. iPhone에서는 무음 모드를 확인해 주세요. 화면에서도 안내를 확인할 수 있습니다.</p>}
           {captureError && <p role="alert">사진을 만들지 못했습니다. 다시 촬영해 주세요.</p>}
         </div>
       </section>

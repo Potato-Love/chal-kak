@@ -6,6 +6,7 @@ const lock = JSON.parse(await readFile(new URL("package-lock.json", repository),
 const playwrightVersion = lock.packages["node_modules/playwright-core"].version;
 const vision = "node_modules/@mediapipe/tasks-vision";
 const browserPath = "/vercel/sandbox/.cache/ms-playwright";
+const faceRegionPath = "src/lib/mediapipe/face-region.mjs";
 const assetPaths = [
   `${vision}/vision_bundle.mjs`,
   `${vision}/wasm/vision_wasm_internal.js`,
@@ -15,6 +16,8 @@ const assetPaths = [
   `${vision}/wasm/vision_wasm_nosimd_internal.js`,
   `${vision}/wasm/vision_wasm_nosimd_internal.wasm`,
   "public/models/pose_landmarker_full.task",
+  "public/models/face_landmarker.task",
+  faceRegionPath,
 ];
 const assets = await Promise.all(assetPaths.map(async (path) => ({
   path,
@@ -52,11 +55,13 @@ try {
     const result = await runPublicationBrowser(await readFile("publication-smoke.jpg"), {
       deadline: AbortSignal.timeout(12000), timeout: 12000,
     });
-    if (result.landmarks?.length !== 1 || result.landmarks[0].length !== 33) {
-      throw new Error("Publication fixture did not yield a single pose");
+    if (result.landmarks?.length !== 1 || result.landmarks[0].length !== 33 ||
+        result.faceLandmarks?.length !== 1 || result.faceLandmarks[0].length !== 478 ||
+        result.faceBlendshapes?.length !== 1) {
+      throw new Error("Publication fixture did not yield a single pose and face");
     }`,
   ]);
-  await run("remove the smoke fixture and runner", "rm", ["publication-smoke.jpg", "publication-browser.mjs"]);
+  await run("remove the smoke fixture and runner", "rm", ["publication-smoke.jpg", "publication-browser.mjs", faceRegionPath]);
 
   const snapshot = await sandbox.snapshot();
   if (snapshot.status !== "created") throw new Error("Publication snapshot creation failed");

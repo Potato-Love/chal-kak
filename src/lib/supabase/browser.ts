@@ -23,3 +23,20 @@ export function getSupabaseBrowserClient() {
   });
   return browserClient;
 }
+
+export async function requestSupabaseSignup(email: string, password: string) {
+  if (typeof window === "undefined" || !isSupabaseConfigured || !url || !publishableKey) return;
+  const client = createClient(url, publishableKey, {
+    auth: {
+      detectSessionInUrl: false,
+      persistSession: false,
+      autoRefreshToken: false,
+      storageKey: `chalkak-signup-${crypto.randomUUID()}`,
+    },
+  });
+  try {
+    return await client.auth.signUp({ email, password });
+  } finally {
+    await client.auth.dispose();
+  }
+}
