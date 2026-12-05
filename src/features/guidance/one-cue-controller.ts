@@ -29,11 +29,13 @@ export interface OneCueState {
   readonly redirects?: readonly { readonly at: number; readonly from: string; readonly to: string }[];
 }
 
-function depthIsStable(cue: TimedCue, action: GuidanceAction) {
+function depthIsStable(cue: TimedCue, action: GuidanceAction, active = false) {
   if (action.visual?.kind !== "depth") return true;
   const current = action.evidence?.current;
-  return current !== undefined && cue.depthAnchor !== undefined &&
-    Math.abs(current - cue.depthAnchor) <= depthGuidePolicy.maxCurrentDrift;
+  // Settling bounds the whole initial window; active guidance bounds each new step.
+  const previous = active ? cue.action.evidence?.current : cue.depthAnchor;
+  return current !== undefined && previous !== undefined &&
+    Math.abs(current - previous) <= depthGuidePolicy.maxCurrentDrift;
 }
 
 export function advanceOneCue(
@@ -44,12 +46,16 @@ export function advanceOneCue(
   if (previous && sampledAt <= previous.lastSampleAt) return previous;
   const recent = previous && sampledAt - previous.lastSampleAt < oneCuePolicy.maxSampleGapMs
     ? previous : undefined;
-  const preferred = candidates[0];
+  const preferred = candidates.find(cue => !cue.retryFor);
   const blocking = preferred?.priority === "blocking";
   const policy = correctionProgressPolicy;
   const prior = recent?.active;
   const current = candidates.find(cue => cue.key === prior?.action.key);
-  const active = prior && current && (!blocking || current.priority === "blocking") && depthIsStable(prior, current)
+  const continuedRetry = current?.retryFor && recent?.redirects?.some(entry =>
+    entry.to === current.key && current.retryFor?.includes(entry.from) &&
+    candidates.some(source => source.key === entry.from && !source.retryFor && source.priority === preferred?.priority));
+  const active = prior && current && (!current.retryFor || continuedRetry) &&
+    (!blocking || current.priority === "blocking") && depthIsStable(prior, current, true)
     ? { ...prior, action: current } : undefined;
   const progress = active && observeCorrection(recent?.progress, active.action.key,
     active.action.evidence, active.action.observedAt);
@@ -59,19 +65,22 @@ export function advanceOneCue(
   const latest = redirects.at(-1);
   const coolingOff = latest && sampledAt - latest.at < policy.retryCooldownMs;
   const group = active?.action.correctionGroup;
-  const needsRedirect = progress?.status === "stalled" ||
-    (progress?.status === "worsening" && sampledAt - progress.startedAt >= policy.stallMs);
-  const alternate = group && needsRedirect && !coolingOff && redirects.length < policy.maxRedirects
-    ? candidates.find(cue => cue.correctionGroup === group && cue.key !== current?.key &&
-      cue.key !== current?.oppositeKey && (cue.evidence?.normalizedError ?? 0) > 1 && cue.observedAt !== undefined &&
+  const needsRedirect = progress?.trend === "stalled" ||
+    (progress?.trend === "worsening" && sampledAt - progress.startedAt >= policy.stallMs);
+  const viable = active && needsRedirect && !coolingOff && redirects.length < policy.maxRedirects
+    ? candidates.filter(cue => cue.key !== current?.key && cue.key !== current?.oppositeKey &&
+      (cue.evidence?.normalizedError ?? 0) > 1 && cue.observedAt !== undefined &&
       !redirects.some(entry => entry.from === cue.key || entry.to === cue.key))
-    : undefined;
+    : [];
+  const alternate = viable.find(cue => active && cue.retryFor?.includes(active.action.key)) ??
+    viable.find(cue => group && !cue.retryFor && cue.correctionGroup === group);
   // Only compete within the current actionable tier, and keep a correction that is making progress.
   const preferActive = active && preferred?.priority === active.action.priority &&
     (progress?.status === "improving" || progress?.status === "near" ||
       (group !== undefined && preferred.correctionGroup === group &&
         ((group === "face-orientation" && progress) || redirects.some(entry => entry.from === preferred.key))));
-  const best = alternate ?? (preferActive ? active.action : preferred);
+  const exhaustedRetry = continuedRetry && needsRedirect;
+  const best = alternate ?? (active && !exhaustedRetry && (preferActive || continuedRetry) ? active.action : preferred);
   const inactiveSince = active ? undefined : recent?.missingSince ?? (prior ? sampledAt : undefined);
   const lastActive = inactiveSince !== undefined && sampledAt - inactiveSince >= oneCuePolicy.minimumDisplayMs
     ? undefined : prior ?? recent?.lastActive;
@@ -92,7 +101,7 @@ export function advanceOneCue(
   const competitive = !active || !best || active.action.priority !== best.priority ||
     best.score === undefined || active.action.score === undefined || best.score > active.action.score * 1.15;
   const maySwitch = !active || blocking ||
-    ((competitive || alternate) && sampledAt - active.since >= oneCuePolicy.minimumDisplayMs);
+    ((competitive || alternate || exhaustedRetry) && sampledAt - active.since >= oneCuePolicy.minimumDisplayMs);
   if (pending && maySwitch && sampledAt - pending.since >= settle) {
     return {
       lastSampleAt: sampledAt, active: { ...pending, since: sampledAt }, eligible: true,

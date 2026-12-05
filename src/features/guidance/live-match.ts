@@ -3,7 +3,7 @@ import type { PoseData } from "../../types/pose";
 import type { ReferenceData } from "../../types/reference";
 import { hasClippedHeadOrFeet, matchComposition, projectLandmarks, subjectComposition } from "../composition/composition-matcher";
 import { assessmentStatus, bodyJointVisibility, inFrame, requiredMatchStatus, singleLimbLandmark, usableLandmark } from "../matching/match-policy";
-import { matchPose, poseAngles } from "../pose/pose-matcher";
+import { readPoseComparison, poseAngles } from "../pose/pose-matcher";
 
 export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | undefined, mode: CaptureMode) {
   const scope = reference.scope;
@@ -22,8 +22,8 @@ export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | 
   const currentBounds = missing.length ? undefined : subjectComposition(currentPoints, scope?.anchors, single);
   const poseGuideTarget = scope?.kind === "full" ? subjectComposition(targetPoints, scope.joints) : targetBounds;
   const poseGuideCurrent = scope?.kind === "full" && !missing.length ? subjectComposition(currentPoints, scope.joints) : currentBounds;
-  const poseAssessment = current && !missing.length
-    ? matchPose(reference.pose, current, scope) : { status: "unavailable" as const };
+  const comparison = current && readPoseComparison(reference.pose, current, scope, missing);
+  const poseAssessment = comparison?.assessment ?? { status: "unavailable" as const };
   const chain = single ? poseAngles.find(([name]) => name === scope.angles[0]) : undefined;
   const limbSize = (points: typeof targetPoints) => {
     if (!chain) return undefined;
@@ -57,7 +57,7 @@ export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | 
 
   return {
     targetPoints, currentPoints,
-    pose, composition, poseAssessment, compositionAssessment, points, targetBounds, currentBounds, clippedHeadOrFeet,
+    pose, composition, poseAssessment, poseParts: comparison?.parts, compositionAssessment, points, targetBounds, currentBounds, clippedHeadOrFeet,
     status, scope, missing, clipped,
     autoShootMatch: status === "matched" && (!!scope || !!currentBounds) && !clippedHeadOrFeet,
   };

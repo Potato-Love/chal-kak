@@ -4,7 +4,7 @@ import { bodyScaleCorrection } from "../composition/scale-guidance";
 import type { PoseData } from "../../types/pose";
 import { jointAngleTolerance, matchPolicy } from "../matching/match-policy";
 import { poseAngles, poseSegments } from "../pose/pose-matcher";
-import type { GuidanceEvidence, GuidanceVisual, GuideDirection } from "../../types/guidance";
+import type { GuidanceEvidence, GuidanceVisual, GuideMovement, GuidePoint } from "../../types/guidance";
 import { posePartLabels } from "../pose/pose-part-labels";
 import { getAnalysisFeedback } from "./analysis-feedback";
 import type { evaluateLiveMatch } from "./live-match";
@@ -28,11 +28,27 @@ export interface GuidanceAction {
   readonly expiresAt?: number;
   /** Candidates that may help resolve the same correction when it stops progressing. */
   readonly correctionGroup?: string;
+  /** Eligible only after one of these specific actions stalls. */
+  readonly retryFor?: readonly string[];
 }
 
 const directions = { left: "왼쪽", right: "오른쪽", up: "위", down: "아래" } as const;
 const opposites = { left: "right", right: "left", up: "down", down: "up" } as const;
-type Direction = GuideDirection;
+const movement = ["right", "down-right", "down", "down-left", "left", "up-left", "up", "up-right"] as const;
+const diagonalLabels: Record<string, string> = {
+  "up-left": "왼쪽 위", "up-right": "오른쪽 위", "down-left": "왼쪽 아래", "down-right": "오른쪽 아래",
+};
+export function endpointMovement(current: GuidePoint, target: GuidePoint, mirror: boolean) {
+  const angle = Math.atan2(target.y - current.y, (target.x - current.x) * (mirror ? -1 : 1));
+  const sector = (Math.round(angle / (Math.PI / 4)) + 8) % 8;
+  return { direction: movement[sector], opposite: movement[(sector + 4) % 8] };
+}
+function moveEndpoint(direction: GuideMovement) {
+  if (direction === "up") return "조금 올려";
+  if (direction === "down") return "조금 내려";
+  if (direction === "left" || direction === "right") return `화면 ${directions[direction]}으로 조금 옮겨`;
+  return `화면 ${diagonalLabels[direction]}로 조금 옮겨`;
+}
 
 export function compositionCues(
   match: Pick<LiveMatch, "targetBounds" | "currentBounds" | "composition">,
@@ -104,11 +120,11 @@ function limbGroup(part: string) {
 
 export function poseCues(match: {
   poseAssessment: MatchSnapshot["pose"];
-}, mirror: boolean): GuidanceAction[] {
+}, mirror: boolean, options?: { readonly alternatives?: boolean; readonly torso?: DirectionAssessment["torsoAxes"] }): GuidanceAction[] {
   const assessment = match.poseAssessment;
   if (assessment.status !== "available" || assessment.result.matched) return [];
   const { jointErrors, segmentErrors, measurements } = assessment.result;
-  const suppressed = new Set<string>();
+  const suppressed = new Map<string, string>();
   const actions: GuidanceAction[] = [];
   for (const [part, error] of Object.entries(jointErrors)) {
     const score = error / jointAngleTolerance(part);
@@ -120,10 +136,6 @@ export function poseCues(match: {
     const visual = { kind: "joint", joints: [a, b, c] } as const;
     const joint = joints[part as keyof typeof joints];
     const measured = measurements?.joints[part];
-    if (joint) {
-      suppressed.add(joint[1]);
-      suppressed.add(joint[2]);
-    }
     if (joint && measured && measured.confidence >= 0.5) {
       const bend = measured.deltaDegrees < 0;
       const sweep = measured.currentSweepDegrees;
@@ -134,17 +146,43 @@ export function poseCues(match: {
         ...base, key: `joint:${part}:${bend ? "bend" : "extend"}`,
         oppositeKey: `joint:${part}:${bend ? "extend" : "bend"}`,
         text: `${joint[0]} 조금 ${bend ? "더 굽혀" : "펴"} 주세요.`,
-        visual: { ...visual, motion: bend ? "bend" : "extend", turn },
+        visual: { ...visual, motion: bend ? "bend" : "extend", turn, currentDegrees: measured.currentDegrees,
+          targetDegrees: measured.targetDegrees, deltaDegrees: turn ? Math.abs(measured.deltaDegrees) * (turn === "clockwise" ? 1 : -1) : undefined },
         evidence: { space: "source-image", unit: "degrees", target: measured.targetDegrees, current: measured.currentDegrees,
           normalizedError: score, confidence: measured.confidence },
       });
     } else {
-      actions.push({ ...base, key: `joint:${part}`, visual, text: `${posePartLabels[part]} 각도를 레퍼런스에 맞춰 보세요.` });
+      const side = part.startsWith("left") ? "left" : "right";
+      const thigh = part.endsWith("Hip") ? measurements?.segments[`${side}Thigh`] : undefined;
+      const sweep = measured?.currentSweepDegrees;
+      const projectedDelta = sweep !== undefined && measured && Math.abs(sweep) >= 12 && Math.abs(sweep) <= 168
+        ? Math.sign(sweep) * measured.deltaDegrees : undefined;
+      if (options?.torso?.lean.status === "matched" && thigh && measured && projectedDelta !== undefined &&
+        Math.min(measured.confidence, thigh.confidence) >= 0.5 &&
+        Math.abs(thigh.deltaDegrees) <= 160 && Math.abs(thigh.deltaDegrees - projectedDelta) <= matchPolicy.segmentDegrees &&
+        Math.sign(thigh.deltaDegrees) === Math.sign(projectedDelta)) {
+        const { direction, opposite } = endpointMovement(thigh.currentDirection, thigh.targetDirection, mirror);
+        actions.push({
+          ...base, key: `joint:${part}:${direction}`, oppositeKey: `joint:${part}:${opposite}`,
+          text: `${side === "left" ? "왼쪽" : "오른쪽"} 무릎을 ${moveEndpoint(direction)} 주세요.`,
+          visual: { kind: "segment", joints: [b, c], direction, targetDirection: thigh.targetDirection },
+          evidence: { space: "source-image", unit: "degrees", target: measured.targetDegrees, current: measured.currentDegrees,
+            normalizedError: score, confidence: Math.min(measured.confidence, thigh.confidence) },
+        });
+        suppressed.set(`${side}Thigh`, actions[actions.length - 1].key);
+      } else {
+        actions.push({ ...base, key: `joint:${part}`, visual, text: `${posePartLabels[part]} 각도를 레퍼런스에 맞춰 보세요.` });
+      }
+    }
+    if (joint) {
+      suppressed.set(joint[1], actions[actions.length - 1].key);
+      suppressed.set(joint[2], actions[actions.length - 1].key);
     }
   }
   for (const [part, error] of Object.entries(segmentErrors ?? {})) {
     const score = error / matchPolicy.segmentDegrees;
-    if (!Number.isFinite(score) || score <= 1 || suppressed.has(part) || !posePartLabels[part]) continue;
+    const parent = suppressed.get(part);
+    if (!Number.isFinite(score) || score <= 1 || (parent && !options?.alternatives) || !posePartLabels[part]) continue;
     const segment = poseSegments.find(([key]) => key === part);
     if (!segment) continue;
     const [, from, to] = segment;
@@ -153,24 +191,22 @@ export function poseCues(match: {
     const measured = measurements?.segments[part];
     // Near 180° no single stable correction direction can be inferred from a frame.
     if (!measured || measured.confidence < 0.5 || Math.abs(measured.deltaDegrees) > 160 || !endpoints[part]) {
+      if (parent) continue;
       actions.push({ ...base, key: `segment:${part}`, visual, text: `${posePartLabels[part]} 방향을 레퍼런스에 맞춰 보세요.` });
       continue;
     }
-    const x = (measured.targetDirection.x - measured.currentDirection.x) * (mirror ? -1 : 1);
-    const y = measured.targetDirection.y - measured.currentDirection.y;
-    const direction: Direction = Math.abs(x) >= Math.abs(y) ? (x > 0 ? "right" : "left") : (y > 0 ? "down" : "up");
+    const { direction, opposite } = endpointMovement(measured.currentDirection, measured.targetDirection, mirror);
     const [noun, particle] = endpoints[part];
-    const move = direction === "up" ? "조금 올려" : direction === "down" ? "조금 내려" :
-      `화면 ${directions[direction]}으로 조금 옮겨`;
     actions.push({
-      ...base, key: `segment:${part}:${direction}`, oppositeKey: `segment:${part}:${opposites[direction]}`,
-      text: `${noun}${particle} ${move} 주세요.`,
-      visual: { ...visual, direction },
+      ...base, key: `segment:${part}:${direction}`, oppositeKey: `segment:${part}:${opposite}`,
+      retryFor: parent ? [parent] : undefined,
+      text: `${noun}${particle} ${moveEndpoint(direction)} 주세요.`,
+      visual: { ...visual, direction, targetDirection: measured.targetDirection },
       evidence: { space: "source-image", unit: "degrees", target: measured.targetDegrees, current: measured.currentDegrees,
         normalizedError: score, confidence: measured.confidence },
     });
   }
-  return actions.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.key.localeCompare(b.key));
+  return actions.sort((a, b) => Number(!!a.retryFor) - Number(!!b.retryFor) || (b.score ?? 0) - (a.score ?? 0) || a.key.localeCompare(b.key));
 }
 
 export function torsoCues(axes: DirectionAssessment["torsoAxes"], mirror: boolean): GuidanceAction[] {
@@ -193,7 +229,8 @@ export function torsoCues(axes: DirectionAssessment["torsoAxes"], mirror: boolea
       const shoulder = side === "왼쪽" ? 11 : 12;
       text = `${side} 어깨를 ${axis === "yaw" ? "조금 앞으로 보내" : "살짝 올려"} 주세요.`;
       visual = axis === "yaw"
-        ? { kind: "torso-yaw", shoulder, direction: positive !== mirror ? "right" : "left" }
+        ? { kind: "torso-yaw", shoulder, direction: positive !== mirror ? "right" : "left",
+          targetDegrees: measurement.target, currentDegrees: measurement.current }
         : { kind: "shoulder-tilt", shoulder, targetDegrees: measurement.target };
     }
     return [{
@@ -212,23 +249,38 @@ export function bodyCompositionDistance(match: LiveMatch, orientation: Direction
 }
 
 export function buildGuidanceCandidates({
-  pose, match, orientation, mode, mirror, requireFraming,
+  pose, match, orientation, mode, mirror, requireFraming, includeAlternatives = false,
 }: {
   pose?: PoseData;
   match: LiveMatch;
-  orientation: DirectionAssessment & { readonly headCorrection?: "chin-up" | "chin-down" };
+  orientation: DirectionAssessment & { readonly headYaw?: "left" | "right" };
   mode: CaptureMode;
   mirror: boolean;
   requireFraming: boolean;
+  includeAlternatives?: boolean;
 }): GuidanceAction[] {
   const issue = getAnalysisFeedback(pose, match, requireFraming);
   if (issue) return [{ key: `analysis:${issue}`, actor: "system", priority: "blocking", text: issue, personMissing: !pose, visual: { kind: "framing", region: "body" } }];
-  const candidates = poseCues(match, mirror);
+  const candidates = poseCues(match, mirror, { alternatives: includeAlternatives, torso: orientation.torsoAxes });
   const composition = mode === "full-composition" && match.composition !== "matched"
     ? compositionCues(match, mirror, bodyCompositionDistance(match, orientation)) : [];
-  if (composition.length && composition[0].key !== "composition:frame") return composition;
-
   const torso = match.scope?.kind === "single-limb" ? [] : torsoCues(orientation.torsoAxes, mirror);
+  if (composition.length && composition[0].key !== "composition:frame") {
+    if (!includeAlternatives || !match.targetBounds || !match.currentBounds) return composition;
+    const widthMismatch = Math.abs(match.targetBounds.width - match.currentBounds.width) > matchPolicy.compositionX;
+    const heightMismatch = Math.abs(match.targetBounds.height - match.currentBounds.height) > matchPolicy.compositionY;
+    const horizontalCauses = widthMismatch ? candidates.filter(cue => cue.correctionGroup?.endsWith(":arm")) : [];
+    const verticalCauses = heightMismatch ? candidates.filter(cue => cue.correctionGroup?.endsWith(":leg")) : [];
+    const alternates = new Map<string, GuidanceAction>();
+    for (const cue of [
+      ...asRetryCandidates([...horizontalCauses, ...torso.filter(cue =>
+        cue.visual?.kind === "torso-lean" || widthMismatch && cue.visual?.kind === "torso-yaw")],
+        composition.filter(cue => cue.visual?.kind === "subject-move")),
+      ...asRetryCandidates([...verticalCauses, ...torso.filter(cue => heightMismatch && cue.visual?.kind === "torso-lean")],
+        composition.filter(cue => cue.visual?.kind === "camera-tilt")),
+    ]) alternates.set(cue.key, { ...cue, retryFor: [...(alternates.get(cue.key)?.retryFor ?? []), ...cue.retryFor] });
+    return [...composition, ...alternates.values()];
+  }
   // A box without a supported direction can be changed by posture itself.
   if (composition.length) {
     const measuredPose = candidates.filter(cue => cue.evidence);
@@ -242,15 +294,19 @@ export function buildGuidanceCandidates({
     return [{ key: "direction:torso", advisory: true, actor: "subject", priority: "direction", text: "어깨와 골반을 함께 돌려 몸통 방향을 레퍼런스에 맞춰 주세요." }];
   }
   if (orientation.head === "not-matched") {
-    const correction = orientation.headCorrection;
+    const yaw = orientation.headYaw;
     return [{
-      key: correction ? `direction:${correction}` : "direction:head",
-      oppositeKey: correction ? `direction:${correction === "chin-up" ? "chin-down" : "chin-up"}` : undefined,
-      actor: "subject", priority: "direction", advisory: true,
-      visual: correction ? { kind: "face-pitch", direction: correction === "chin-up" ? "up" : "down" } : undefined,
-      text: correction === "chin-up" ? "턱을 살짝 들어 주세요." : correction === "chin-down"
-        ? "턱을 살짝 내려 주세요." : "고개 방향을 레퍼런스에 맞춰 주세요.",
+      key: yaw ? `direction:head:${yaw}` : "direction:head",
+      oppositeKey: yaw ? `direction:head:${opposites[yaw]}` : undefined,
+      actor: "subject", priority: "direction", advisory: true, visual: { kind: "pose-head", direction: yaw },
+      text: yaw ? `고개를 화면 ${directions[yaw]}으로 조금 돌려 주세요.` : "고개 방향을 레퍼런스에 맞춰 주세요.",
     }];
   }
   return [];
+}
+
+/** A related alternate carries evidence but stays outside ordinary ranking. */
+export function asRetryCandidates(candidates: readonly GuidanceAction[], primary: readonly GuidanceAction[]) {
+  if (!primary.length) return [];
+  return candidates.filter(cue => cue.evidence && !cue.retryFor).map(cue => ({ ...cue, retryFor: primary.map(action => action.key) }));
 }

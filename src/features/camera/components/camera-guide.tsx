@@ -9,8 +9,7 @@ import {
 } from "../../guidance/adaptive-match";
 import { captureRejectionText, captureVoiceCue } from "../../guidance/capture-feedback";
 import type { AutoStopReason } from "../../capture/auto-shoot";
-import { usableLandmark } from "../../matching/match-policy";
-import { poseAngles, poseSegments } from "../../pose/pose-matcher";
+import { PoseSkeleton } from "./pose-skeleton";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
 import { correctionGeometry } from "../correction-geometry";
@@ -18,11 +17,6 @@ import { ActiveCorrectionGuide } from "./active-correction-guide";
 import { useGuidanceCue } from "../use-guidance-cue";
 import type { VoiceCue } from "../../guidance/voice-controller";
 
-const connections = [
-  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
-  [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28],
-];
-const joints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const labels: Record<MatchStatus, string> = {
   matched: "일치", "not-matched": "보정 필요", unavailable: "분석 불가",
 };
@@ -129,17 +123,11 @@ function CameraGuideAttempt({
   }, [voiceEnabled, paused, capturing, key, text, interrupt, repeat, cancelOnWithdrawal, updateVoice, stopVoice]);
   if (paused) return null;
   const { width, height } = guideFrame;
-  const { points, targetBounds } = match;
-  const scope = reference.scope;
-  const visibleConnections = scope && scope.kind !== "full" ? [
-    ...poseSegments.filter(([key]) => scope.segments.includes(key)).map(([, a, b]) => [a, b]),
-    ...poseAngles.filter(([key]) => scope.angles.includes(key)).flatMap(([, a, b, c]) => [[a, b], [b, c]]),
-  ] : connections;
+  const { targetBounds } = match;
   const visual = correction?.visual;
   const geometry = visual && correctionGeometry(visual, match, mirror, match.axes);
   const faceGuideEyeLine = match.faceDirection === "matched" && !geometry?.facePlane ? match.currentFace?.eyeLine : undefined;
   const targetEyeLine = match.targetFace?.eyeLine;
-  const color = match.pose === "matched" ? "#6ee7a5" : "#facc62";
 
   return (
     <>
@@ -168,26 +156,13 @@ function CameraGuideAttempt({
                 (targetEyeLine[1].x - targetEyeLine[0].x) * width) * 180 / Math.PI} />
           </g>
         )}
-        {!faceOnly && <g stroke={color} fill={color} strokeWidth="3" strokeLinecap="round">
-          {visibleConnections.filter(([from, to], index) => visibleConnections.findIndex(([a, b]) => a === from && b === to) === index).map(([from, to]) => {
-            if (reference.scope && (!reference.scope.joints.includes(from) || !reference.scope.joints.includes(to))) return null;
-            const a = points[from];
-            const b = points[to];
-            if (!usableLandmark(a, 0.25) || !usableLandmark(b, 0.25)) return null;
-            return <line key={`${from}-${to}`} x1={a.x * width} y1={a.y * height} x2={b.x * width} y2={b.y * height} />;
-          })}
-          {joints.map(index => {
-            if (reference.scope && !reference.scope.joints.includes(index)) return null;
-            const point = points[index];
-            if (!usableLandmark(point, 0.25)) return null;
-            return <circle key={index} cx={point.x * width} cy={point.y * height} r="2.5" />;
-          })}
-        </g>}
+        {match.body && <PoseSkeleton body={match.body} />}
       </svg>
       {visual && geometry && (
         <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${width} ${height}`}>
           <ActiveCorrectionGuide key={correction.key} visual={visual} geometry={geometry}
-            advisory={!!correction.advisory} progress={guidance.normalizedError} />
+            advisory={!!correction.advisory} progress={guidance.normalizedError}
+            near={guidance.status ? guidance.status === "near" : undefined} />
         </svg>
       )}
       {countdown !== null && (
@@ -204,6 +179,9 @@ function CameraGuideAttempt({
         <div className="pointer-events-none absolute inset-x-3 top-4 flex justify-center">
           <p data-testid="guidance-cue" data-cue-key={correction.key} data-correction-progress={guidance.status} className="max-w-full rounded-3xl bg-black/75 px-4 py-2 text-center text-sm font-semibold text-white">
             {correction.text}
+            {geometry?.angles && <span className="block text-xs font-normal text-white/80">
+              2D · 현재 {Math.round(geometry.angles.current)}° · 목표 {Math.round(geometry.angles.target)}°
+            </span>}
             {guidance.status === "near" && <span className="block text-xs font-normal text-white/80">목표에 가까워요.</span>}
             {guidance.status === "improving" && <span className="block text-xs font-normal text-white/80">오차가 줄고 있어요.</span>}
           </p>

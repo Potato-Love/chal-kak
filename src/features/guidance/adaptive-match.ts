@@ -8,8 +8,8 @@ import { guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } fro
 import { assessmentStatus, inFrame, jointAngleTolerance, matchPolicy, requiredMatchStatus } from "../matching/match-policy";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
 import { depthCues } from "./depth-guidance";
-import { compareOrientation } from "../orientation/orientation-analyzer";
-import { buildGuidanceCandidates, compositionCues, type GuidanceAction } from "./guidance-engine";
+import { compareOrientation, poseHeadYawCorrection } from "../orientation/orientation-analyzer";
+import { asRetryCandidates, buildGuidanceCandidates, compositionCues, type GuidanceAction } from "./guidance-engine";
 import { evaluateLiveMatch } from "./live-match";
 
 export const adaptiveCapturePolicy = {
@@ -205,7 +205,8 @@ export function faceCues(match: Pick<ReturnType<typeof evaluateAdaptiveMatch>,
         evidence: { space: "source-image", unit: axis === "rollDegrees" ? "degrees" : "image-ratio",
           target: measurement.target, current: measurement.current, normalizedError: Math.abs(measurement.error) / measurement.tolerance },
         text: axis === "pitchProxy" ? (positive ? "턱을 살짝 내려 주세요." : "턱을 살짝 들어 주세요.") :
-          `고개를 화면 ${side}으로 조금 ${axis === "yawProxy" ? "돌려" : "기울여"} 주세요.`,
+          axis === "yawProxy" ? `고개를 화면에 보이는 얼굴의 ${side}으로 조금 돌려 주세요.` :
+            `고개를 화면 ${side}으로 조금 기울여 주세요.`,
       }];
     }).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   }
@@ -247,24 +248,36 @@ export function buildAdaptiveGuidance(
         key: "face:frame-edge", actor: "system", priority: "blocking", visual: { kind: "framing", region: "face" },
         text: "얼굴이 화면 안에 들어오도록 맞춰 주세요.",
       }];
-      if (!face.length || cues.some(cue => cue.key !== "composition:frame")) return cues;
+      if (!face.length) return cues;
+      if (cues.some(cue => cue.key !== "composition:frame")) {
+        const axis = face.filter(cue => cue.visual?.kind === "face-yaw" || cue.visual?.kind === "face-pitch" || cue.visual?.kind === "face-roll");
+        const target = match.targetFace?.composition;
+        const actual = match.currentFace.composition;
+        return [...cues, ...axis.flatMap(cue => asRetryCandidates([cue], cues.filter(primary =>
+          (cue.visual?.kind === "face-yaw" && primary.visual?.kind === "subject-move" &&
+            !!target && Math.abs(target.width - actual.width) > matchPolicy.compositionX) ||
+          (cue.visual?.kind === "face-pitch" && primary.visual?.kind === "camera-tilt" &&
+            !!target && Math.abs(target.height - actual.height) > matchPolicy.compositionY))))];
+      }
     }
     return face;
   }
   const pose = frame.pose;
   const visiblePose = poseInOutputFrame(pose);
   const orientation = compareOrientation(reference.pose, visiblePose, undefined, reference.scope);
+  const head = reference.kind === "hybrid" || (reference.face && !match.settings.direction) ? "unavailable" : orientation.head;
   const bodyCues = buildGuidanceCandidates({
     pose, match: match.body, orientation: {
-      ...orientation, head: reference.kind === "hybrid" ? "unavailable" : orientation.head,
-    }, mode, mirror, requireFraming,
+      ...orientation, head,
+      headYaw: visiblePose && head === "not-matched" ? poseHeadYawCorrection(reference.pose, visiblePose, mirror) : undefined,
+    }, mode, mirror, requireFraming, includeAlternatives: true,
   });
   const first = bodyCues[0];
   const genericFraming = first?.key === "composition:frame";
   const genericPose = mode === "full-composition" && match.composition === "not-matched" &&
     first?.priority === "pose" && bodyCues.every(cue => !cue.evidence);
   if (genericFraming || genericPose) return face.length ? face : bodyCues;
-  if (first && !first.advisory) return bodyCues;
+  if (first && !first.advisory) return face.length ? bodyCues.filter(cue => !cue.advisory) : bodyCues;
   if (face.length) return face;
   if (bodyCues.length && (!suppressAdvisory || mode === "full-composition" && match.composition === "not-matched")) return bodyCues;
   if (suppressAdvisory) return [];

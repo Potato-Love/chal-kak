@@ -119,7 +119,19 @@ function head(pose: PoseData) {
   return {
     yawProxy: (noseX * dx + noseY * dy) / (width * width),
     tilt: Math.atan2(dy, dx) * 180 / Math.PI,
+    screenAxisX: dx / width,
   };
+}
+
+/** Pose ears/nose only support a guarded horizontal cue, never Pitch. */
+export function poseHeadYawCorrection(reference: PoseData, current: PoseData, mirror: boolean) {
+  const target = head(reference);
+  const actual = head(current);
+  if (!target || !actual || Math.min(Math.abs(target.screenAxisX), Math.abs(actual.screenAxisX)) < 0.7 ||
+      Math.sign(target.screenAxisX) !== Math.sign(actual.screenAxisX)) return;
+  const difference = target.yawProxy - actual.yawProxy;
+  if (Math.abs(difference) <= matchPolicy.headDirectionRatio) return;
+  return difference * actual.screenAxisX * (mirror ? -1 : 1) > 0 ? "right" : "left";
 }
 
 function angleDelta(left: number, right: number) {

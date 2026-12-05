@@ -38,7 +38,7 @@ function jointAngle(pose: PoseData, a: Joint, b: Joint, c: Joint) {
   return first === null || second === null ? null : signedAngleDifference(second.degrees, first.degrees);
 }
 
-export function matchPose(reference: PoseData, current: PoseData, scope?: ReferenceScope): MatchAssessment<PoseMatchResult> {
+export function readPoseComparison(reference: PoseData, current: PoseData, scope?: ReferenceScope, missing: readonly number[] = []) {
   const jointErrors: Record<string, number> = {};
   const segmentErrors: Record<string, number> = {};
   const joints: Record<string, PoseMeasurement> = {};
@@ -47,12 +47,17 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
     [reference.landmarks[index], current.landmarks[index]].flatMap(point =>
       [point.visibility ?? 0, point.presence ?? 1])));
   let matched = true;
+  let complete = !missing.length;
 
   for (const [name, a, b, c] of poseAngles) {
     if (scope && !scope.angles.includes(name)) continue;
+    if ([a, b, c].some(index => missing.includes(index))) continue;
     const target = jointAngle(reference, a, b, c);
     const actual = jointAngle(current, a, b, c);
-    if (target === null || actual === null) return { status: "unavailable" };
+    if (target === null || actual === null) {
+      complete = false;
+      continue;
+    }
     const deltaDegrees = Math.abs(target) - Math.abs(actual);
     jointErrors[name] = Math.abs(deltaDegrees);
     joints[name] = {
@@ -65,9 +70,13 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
 
   for (const [name, a, b] of poseSegments) {
     if (scope && !scope.segments.includes(name)) continue;
+    if (missing.includes(a) || missing.includes(b)) continue;
     const target = projectedDirection(reference, a, b);
     const actual = projectedDirection(current, a, b);
-    if (target === null || actual === null) return { status: "unavailable" };
+    if (target === null || actual === null) {
+      complete = false;
+      continue;
+    }
     const deltaDegrees = signedAngleDifference(target.degrees, actual.degrees);
     segmentErrors[name] = Math.abs(deltaDegrees);
     segments[name] = {
@@ -76,6 +85,12 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
     };
     if (segmentErrors[name] > matchPolicy.segmentDegrees) matched = false;
   }
-  if (!Object.keys(jointErrors).length) return { status: "unavailable" };
-  return { status: "available", result: { matched, jointErrors, segmentErrors, measurements: { joints, segments } } };
+  const result: PoseMatchResult = { matched: complete && matched, jointErrors, segmentErrors, measurements: { joints, segments } };
+  const assessment: MatchAssessment<PoseMatchResult> = complete && Object.keys(jointErrors).length
+    ? { status: "available", result } : { status: "unavailable" };
+  return { assessment, parts: result };
+}
+
+export function matchPose(reference: PoseData, current: PoseData, scope?: ReferenceScope): MatchAssessment<PoseMatchResult> {
+  return readPoseComparison(reference, current, scope).assessment;
 }

@@ -27,6 +27,7 @@ interface Observation {
 export interface CorrectionProgress {
   readonly key: string;
   readonly status: CorrectionProgressStatus;
+  readonly trend?: CorrectionProgressStatus;
   readonly normalizedError?: number;
   readonly startedAt: number;
   readonly initialError?: number;
@@ -73,8 +74,8 @@ export function observeCorrection(
       lastImprovedAt = observedAt;
     }
     const enter = policy.trendDelta;
-    if (change <= -(prior?.status === "improving" ? policy.trendHysteresis : enter)) trend = "improving";
-    else if (change >= (prior?.status === "worsening" ? policy.trendHysteresis : enter)) trend = "worsening";
+    if (change <= -(prior?.trend === "improving" ? policy.trendHysteresis : enter)) trend = "improving";
+    else if (change >= (prior?.trend === "worsening" ? policy.trendHysteresis : enter)) trend = "worsening";
     else if (observedAt - lastImprovedAt >= policy.stallMs) trend = "stalled";
   }
   const nearError = samples.length >= 3
@@ -82,5 +83,5 @@ export function observeCorrection(
     : error;
   const status = error <= 1 ? "matched" :
     nearError <= (prior?.status === "near" ? policy.nearExit : policy.nearEnter) ? "near" : trend;
-  return { key: identity, status, normalizedError: error, observedAt, startedAt, initialError, bestError, lastImprovedAt, samples };
+  return { key: identity, status, trend, normalizedError: error, observedAt, startedAt, initialError, bestError, lastImprovedAt, samples };
 }

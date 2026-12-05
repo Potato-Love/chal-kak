@@ -32,6 +32,20 @@ export interface SpatialAngleComparison {
   readonly confidence?: number;
 }
 
+export interface CameraUnitDirection {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface SpatialSegmentComparison extends SpatialAngleComparison {
+  /** Unit directions in the current camera basis. Positive Z is away from the camera. */
+  readonly cameraDirections?: {
+    readonly target: CameraUnitDirection;
+    readonly current: CameraUnitDirection;
+  };
+}
+
 export interface RelativeDepthComparison {
   /** World Z relative to the hip center, divided by torso length. Positive is away from the camera. */
   readonly target: number;
@@ -74,7 +88,7 @@ export interface Body3DCoverage {
 export interface Body3DDiagnostics {
   readonly status: MatchStatus;
   readonly scope?: "full" | "partial" | "single-limb";
-  readonly segments: Readonly<Record<string, SpatialAngleComparison>>;
+  readonly segments: Readonly<Record<string, SpatialSegmentComparison>>;
   readonly joints: Readonly<Record<string, SpatialAngleComparison>>;
   readonly cameraDepth: Readonly<Record<string, RelativeDepthComparison>>;
   readonly evidence: "monocular-world-landmarks";

@@ -18,6 +18,11 @@
   animation: chalkak-depth-pulse 900ms cubic-bezier(.23, 1, .32, 1) infinite;
 }
 
+[data-depth-near] [data-depth-pulse] {
+  animation: none;
+  opacity: .55;
+}
+
 [data-depth-pulse="away"] {
   animation-direction: reverse;
 }

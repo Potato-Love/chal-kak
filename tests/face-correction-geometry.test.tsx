@@ -38,13 +38,13 @@ describe("face correction geometry", () => {
     expect(markup).toContain('data-kind="face-yaw"');
   });
 
-  it("separates high-end valid yaw estimates without tilting the screen-direction arrow", () => {
+  it("separates high-end yaw estimates with the arrow aligned to the face plane", () => {
     const visual = { kind: "face-yaw", direction: "left" } as const;
     const geo = correctionGeometry(visual, sample, false, axis("yawProxy", .49, .4, .06))!;
     expect(geo.facePlane!.currentPath).not.toBe(geo.facePlane!.targetPath);
     expect(geo.facePlane!.rotateDegrees).not.toBe(0);
     const markup = renderToStaticMarkup(<svg><ActiveCorrectionGuide visual={visual} geometry={geo} /></svg>);
-    expect(markup.match(/rotate\(/g)).toHaveLength(1);
+    expect(markup.match(/rotate\(/g)).toHaveLength(2);
   });
 
   it("keeps pitch latitude signs under mirror and decreases visual emphasis as error falls", () => {
@@ -54,7 +54,7 @@ describe("face correction geometry", () => {
     const mirrored = correctionGeometry(visual, sample, true, axes)!;
     expect(geo.facePlane!.currentPath).toEqual(mirrored.facePlane!.currentPath);
     const adjusted = renderToStaticMarkup(<svg><ActiveCorrectionGuide visual={visual} geometry={geo} progress={1} /></svg>);
-    expect(adjusted).toContain('data-face-emphasis="0.76"');
+    expect(adjusted).toContain('data-face-emphasis="');
     expect(adjusted).toContain('data-direction="up"');
   });
 

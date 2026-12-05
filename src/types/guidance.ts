@@ -1,16 +1,19 @@
 export type GuideDirection = "left" | "right" | "up" | "down";
+export type GuideMovement = GuideDirection | "up-left" | "up-right" | "down-left" | "down-right";
+export type GuideVector3 = { readonly x: number; readonly y: number; readonly z: number };
 export type GuideTurn = "clockwise" | "counterclockwise";
 
 export type GuidanceVisual =
-  | { kind: "joint"; joints: readonly [number, number, number]; motion?: "bend" | "extend"; turn?: GuideTurn }
-  | { kind: "segment"; joints: readonly [number, number]; direction?: GuideDirection }
-  | { kind: "depth"; joint: number; direction: "toward" | "away" }
-  | { kind: "torso-yaw"; shoulder: number; direction: "left" | "right" }
+  | { kind: "joint"; joints: readonly [number, number, number]; motion?: "bend" | "extend"; turn?: GuideTurn; deltaDegrees?: number; currentDegrees?: number; targetDegrees?: number }
+  | { kind: "segment"; joints: readonly [number, number]; direction?: GuideMovement; targetDirection?: GuidePoint }
+  | { kind: "depth"; joint: number; direction: "toward" | "away"; joints?: readonly [number, number]; targetDirection?: GuideVector3; currentDirection?: GuideVector3 }
+  | { kind: "torso-yaw"; shoulder: number; direction: "left" | "right"; targetDegrees?: number; currentDegrees?: number }
   | { kind: "torso-lean"; direction: "left" | "right"; targetDegrees: number }
   | { kind: "shoulder-tilt"; shoulder: number; targetDegrees: number }
   | { kind: "face-yaw"; direction: "left" | "right" }
   | { kind: "face-pitch"; direction: "up" | "down" }
   | { kind: "face-roll"; direction: GuideTurn }
+  | { kind: "pose-head"; direction?: "left" | "right" }
   | { kind: "eyes"; state: "open" | "closed" | "unavailable" }
   | { kind: "subject-move" | "camera-tilt"; direction: GuideDirection }
   | { kind: "camera-distance"; direction: "toward" | "away" }

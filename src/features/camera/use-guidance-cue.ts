@@ -5,8 +5,20 @@ import type { CorrectionProgress } from "../guidance/correction-progress";
 import type { GuidanceAction } from "../guidance/guidance-engine";
 import { advanceOneCue, oneCuePolicy, type OneCueState } from "../guidance/one-cue-controller";
 
-function jointTurn(action: GuidanceAction) {
-  return action.visual?.kind === "joint" ? action.visual.turn : undefined;
+import type { GuidePoint, GuideVector3 } from "../../types/guidance";
+
+function sameDirection(a?: GuidePoint | GuideVector3, b?: GuidePoint | GuideVector3) {
+  return a?.x === b?.x && a?.y === b?.y &&
+    (a && "z" in a ? a.z : undefined) === (b && "z" in b ? b.z : undefined);
+}
+
+function sameVisual(a: GuidanceAction["visual"], b: GuidanceAction["visual"]) {
+  if (a?.kind !== b?.kind) return false;
+  if (a?.kind === "joint" && b?.kind === "joint") return a.deltaDegrees === b.deltaDegrees;
+  if (a?.kind === "segment" && b?.kind === "segment") return sameDirection(a.targetDirection, b.targetDirection);
+  if (a?.kind === "depth" && b?.kind === "depth") return sameDirection(a.targetDirection, b.targetDirection) &&
+    sameDirection(a.currentDirection, b.currentDirection);
+  return true;
 }
 
 export function useGuidanceCue(suspended: boolean, mirror: boolean, session: string) {
@@ -56,7 +68,7 @@ export function useGuidanceCue(suspended: boolean, mirror: boolean, session: str
       if (!action) return;
       if (previous?.action.key === action.key && previous.action.text === action.text &&
           previous.mirror === mirror && previous.session === session && previous.status === status &&
-          previous.normalizedError === normalizedError && jointTurn(previous.action) === jointTurn(action) &&
+          previous.normalizedError === normalizedError && sameVisual(previous.action.visual, action.visual) &&
           previous.action.evidence?.current === action.evidence?.current &&
           previous.action.evidence?.target === action.evidence?.target) return previous;
       return { action, mirror, session, status, normalizedError };

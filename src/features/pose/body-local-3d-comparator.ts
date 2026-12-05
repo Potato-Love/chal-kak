@@ -1,10 +1,11 @@
 import type { Landmark, PoseData } from "../../types/pose";
 import type {
-  Body3DCoverage, Body3DDiagnostics, RelativeDepthComparison, SpatialAngleComparison, SpatialAngleCoverage, SpatialCoverage,
+  Body3DCoverage, Body3DDiagnostics, CameraUnitDirection, RelativeDepthComparison, SpatialAngleComparison,
+  SpatialAngleCoverage, SpatialCoverage, SpatialSegmentComparison,
 } from "../../types/capture-diagnostics";
 import type { ReferenceScope } from "../../types/reference";
 import type { MatchStatus } from "../../types/matching";
-import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
+import { depthGuidePolicy, inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
 
 import { poseAngles, poseSegments } from "./pose-matcher";
 
@@ -69,6 +70,12 @@ function limbDirection(pose: PoseData, axes: BodyAxes, start: number, end: numbe
   return direction && [dot(direction, axes.x), dot(direction, axes.y), dot(direction, axes.z)];
 }
 
+function cameraDirection([x, y, z]: Vec3, axes: BodyAxes): CameraUnitDirection {
+  // The orthonormal basis maps directions back to current camera space without translating or scaling them.
+  const component = (index: 0 | 1 | 2) => x * axes.x[index] + y * axes.y[index] + z * axes.z[index];
+  return { x: component(0), y: component(1), z: component(2) };
+}
+
 function degreesBetween(a: Vec3, b: Vec3) {
   return Math.atan2(Math.hypot(...cross(a, b)), dot(a, b)) * 180 / Math.PI;
 }
@@ -125,7 +132,7 @@ function spatialFeatures(pose: PoseData, indices?: readonly number[], scope?: Re
       };
     }
   }
-  return { angles, directions, depth };
+  return { angles, directions, depth, axes };
 }
 
 type TargetCoverage = Pick<SpatialCoverage, "target" | "excluded" | "targetCount" | "excludedCount">;
@@ -206,7 +213,7 @@ function angleCoverage(target: TargetCoverage, measurements: Record<string, Spat
 
 function compareSpatial(reference: PoseData, current: PoseData | undefined, indices?: readonly number[], scope?: ReferenceScope):
   Body3DDiagnostics & { readonly coverage: Body3DCoverage } {
-  const segments: Record<string, SpatialAngleComparison> = {};
+  const segments: Record<string, SpatialSegmentComparison> = {};
   const joints: Record<string, SpatialAngleComparison> = {};
   const cameraDepth: Record<string, RelativeDepthComparison> = {};
   let largestDifference: Body3DDiagnostics["largestDifference"];
@@ -214,28 +221,33 @@ function compareSpatial(reference: PoseData, current: PoseData | undefined, indi
   let largestDepth: Body3DCoverage["cameraDepth"]["largestDifference"];
   if (current) {
     const actual = spatialFeatures(current, indices, scope);
-    const add = (kind: "joint" | "segment", part: string, errorDegrees: number, toleranceDegrees: number,
+    const measure = (kind: "joint" | "segment", part: string, errorDegrees: number, toleranceDegrees: number,
       points: readonly number[], targetDegrees?: number, currentDegrees?: number) => {
       const ratio = Math.abs(errorDegrees) / toleranceDegrees;
       if (!largestDifference || ratio > largestDifference.ratio) largestDifference = { kind, part, ratio };
-      const destination = kind === "joint" ? joints : segments;
       const targetConfidence = landmarkConfidence(reference, points);
       const currentConfidence = landmarkConfidence(current, points);
       const confidence = targetConfidence !== undefined && currentConfidence !== undefined ? Math.min(targetConfidence, currentConfidence) : undefined;
-      destination[part] = {
+      return {
         targetDegrees, currentDegrees, errorDegrees, toleranceDegrees, confidence,
         status: ratio <= 1 ? "matched" : "not-matched",
-      };
+      } satisfies SpatialAngleComparison;
     };
     for (const [part, start, joint, end] of poseAngles) {
       const angle = target.angles[part];
       const value = actual.angles[part];
-      if (angle !== undefined && value !== undefined) add("joint", part, angle - value, matchPolicy.depthJointDegrees, [start, joint, end], angle, value);
+      if (angle !== undefined && value !== undefined) {
+        joints[part] = measure("joint", part, angle - value, matchPolicy.depthJointDegrees, [start, joint, end], angle, value);
+      }
     }
     for (const [part, start, end] of poseSegments) {
       const direction = target.directions[part];
       const value = actual.directions[part];
-      if (direction && value) add("segment", part, degreesBetween(direction, value), matchPolicy.depthSegmentDegrees, [...torsoJoints, start, end]);
+      if (!direction || !value || !actual.axes) continue;
+      const comparison = measure("segment", part, degreesBetween(direction, value), matchPolicy.depthSegmentDegrees, [...torsoJoints, start, end]);
+      segments[part] = comparison.status === "not-matched" && (comparison.confidence ?? 0) >= depthGuidePolicy.minConfidence ? {
+        ...comparison, cameraDirections: { target: cameraDirection(direction, actual.axes), current: cameraDirection(value, actual.axes) },
+      } : comparison;
     }
     for (const [part, depth] of Object.entries(target.depth)) {
       const value = actual.depth[part];
