@@ -150,7 +150,7 @@ function camera(selection: ReferenceSelection, observations: readonly (FrameAnal
   const controller = new AbortController();
   const onRejected = vi.fn();
   const result = capturePhoto({
-    video: video as HTMLVideoElement, selection, signal: controller.signal, capturedAtMs: 1000, mirror: false,
+    video: video as HTMLVideoElement, selection, signal: controller.signal, capturedAtMs: 1000,
     analyze: () => undefined, analyzeFrame, onRejected,
     ...(retryPose ? { shutterCheck: (match: ReturnType<typeof evaluateAdaptiveMatch>) => autoFrameAlignment(selection, match) }
       : { acceptAnalysis: (match: ReturnType<typeof evaluateAdaptiveMatch>) => match.autoShootMatch }),

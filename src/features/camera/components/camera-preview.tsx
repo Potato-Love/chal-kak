@@ -34,7 +34,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   onFaceSettingsChange: (settings: NonNullable<ReferenceSelection["faceSettings"]>) => void;
   onCapture: (result: CaptureResult) => void;
 }) {
-  const [mirror, setMirror] = useState(false);
+  const [previewMirror, setPreviewMirror] = useState(false);
   const [autoRejected, setAutoRejected] = useState<AutoStopReason>();
   const rejectionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -229,7 +229,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     setCaptureError(false);
     try {
       const result = await capturePhoto({
-        video, selection, mirror, signal: controller.signal, capturedAtMs,
+        video, selection, signal: controller.signal, capturedAtMs,
         analyze: frame => analysisRef.current?.(frame)?.pose,
         analyzeFrame: frame => analysisRef.current?.(frame),
         shutterCheck,
@@ -328,7 +328,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
         <video
           ref={videoRef}
           aria-label="카메라 미리보기"
-          className={`block h-full w-full object-cover ${mirror ? "-scale-x-100" : ""}`}
+          className={`block h-full w-full object-cover ${previewMirror ? "-scale-x-100" : ""}`}
           muted
           onPlaying={() => setStatus(current => current.kind === "awaiting-playback"
             ? { ...current, kind: "ready" }
@@ -341,7 +341,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             key={`${selection.mode}:${faceSettings.direction}:${faceSettings.eyes}`}
             videoRef={videoRef}
             selection={selection}
-            mirror={mirror}
+            mirror={previewMirror}
             analysisRef={analysisRef}
             autoEnabled={autoEnabled && !capturing}
             paused={guidancePaused}
@@ -422,11 +422,11 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             <span className="size-full rounded-full bg-neutral-900" aria-hidden="true" />
           </button>
           <div className="flex justify-end gap-0.5">
-            <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={mirror} disabled={!ready || capturing} onClick={() => {
+            <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={previewMirror} disabled={!ready || capturing} onClick={() => {
               if (pendingCapture.current) return;
               requestAuto(false);
               voice.stop();
-              setMirror(value => !value);
+              setPreviewMirror(value => !value);
             }} className={`${controlClass} flex-col gap-1 text-xs`}>
               <CameraIcon name="mirror" />
               미러

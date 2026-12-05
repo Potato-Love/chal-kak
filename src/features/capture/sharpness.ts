@@ -37,7 +37,6 @@ export function classifySharpness({ width, height, data }: Pick<ImageData, "widt
 export function estimateCaptureSharpness(
   output: HTMLCanvasElement,
   subject: CompositionData | undefined,
-  mirror: boolean,
 ): SharpnessStatus {
   if (!subject) return "unavailable";
   const { bounds } = subject;
@@ -52,7 +51,7 @@ export function estimateCaptureSharpness(
     crop.height = Math.round(height * scale);
     const context = crop.getContext("2d", { willReadFrequently: true });
     if (!context) return "unavailable";
-    const left = (mirror ? 1 - bounds.right : bounds.left) * output.width;
+    const left = bounds.left * output.width;
     context.drawImage(output, left, bounds.top * output.height, width, height, 0, 0, crop.width, crop.height);
     return classifySharpness(context.getImageData(0, 0, crop.width, crop.height));
   } catch {

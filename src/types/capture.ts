@@ -16,7 +16,7 @@ export interface MatchSnapshot {
   readonly mode: CaptureMode;
   /** Unix epoch milliseconds. */
   readonly capturedAtMs: number;
-  /** Whether the saved JPEG is horizontally reflected. */
+  /** Saved JPEG orientation. Older captures may have been horizontally reflected. */
   readonly mirrored?: boolean;
   readonly status: MatchStatus;
   readonly scope?: ReferenceScope;

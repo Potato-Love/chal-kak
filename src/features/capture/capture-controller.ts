@@ -70,11 +70,10 @@ export type ShutterCheck = (match: ReturnType<typeof evaluateAdaptiveMatch>, ana
   "matched" | "near" | "near-movement" | AutoStopReason;
 
 export async function capturePhoto({
-  video, selection, mirror, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, shutterCheck, onShutterRetry, onRejected,
+  video, selection, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, shutterCheck, onShutterRetry, onRejected,
 }: {
   video: HTMLVideoElement;
   selection: ReferenceSelection;
-  mirror: boolean;
   signal: AbortSignal;
   capturedAtMs: number;
   analyze: (frame: HTMLCanvasElement) => PoseData | undefined;
@@ -151,7 +150,7 @@ export async function capturePhoto({
   const { status, poseAssessment, compositionAssessment } = match;
 
   const output = document.createElement("canvas");
-  // Match the centered object-fit: cover preview without upscaling.
+  // Keep the preview crop and the source frame’s horizontal orientation.
   const unit = Math.floor(Math.min(frame.width / 3, frame.height / 4));
   if (unit < 1) throw new Error("Camera frame too small");
   output.width = unit * 3;
@@ -160,10 +159,6 @@ export async function capturePhoto({
   const cropWidth = guideFrame.width * scale;
   const cropHeight = guideFrame.height * scale;
   const context = contextFor(output);
-  if (mirror) {
-    context.translate(output.width, 0);
-    context.scale(-1, 1);
-  }
   context.drawImage(
     frame, (frame.width - cropWidth) / 2, (frame.height - cropHeight) / 2,
     cropWidth, cropHeight, 0, 0, output.width, output.height,
@@ -180,7 +175,7 @@ export async function capturePhoto({
     referenceId: reference.id,
     mode,
     capturedAtMs: frameAtMs,
-    mirrored: mirror,
+    mirrored: false,
     status,
     scope: match.scope,
     missingJoints: match.missing,
@@ -199,7 +194,7 @@ export async function capturePhoto({
       direction: match.faceDirection, eyes: match.eyes, targetEyes: match.targetEyes, currentEyes: match.currentEyes,
     } : undefined,
   });
-  const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
+  const sharpness = estimateCaptureSharpness(output, match.currentBounds);
   const spatial = reference.kind === "face-only" ? undefined : analyzeBody3D(reference.pose, visiblePose, reference.scope);
   const [photo, face] = await Promise.all([
     encodeJpeg(output),

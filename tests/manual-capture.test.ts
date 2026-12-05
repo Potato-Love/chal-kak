@@ -37,7 +37,7 @@ function camera(acceptFrame?: Parameters<typeof capturePhoto>[0]["acceptFrame"],
   const video = { readyState: 2, videoWidth: 1600, videoHeight: 1200 } as HTMLVideoElement;
   const analyze = vi.fn(() => pose);
   const controller = new AbortController();
-  const result = capturePhoto({ video, selection: selected, mirror: true, signal: controller.signal, capturedAtMs: 2000, analyze, acceptFrame });
+  const result = capturePhoto({ video, selection: selected, signal: controller.signal, capturedAtMs: 2000, analyze, acceptFrame });
   return { result, controller, frame, output, video, copy, draw, translate, scale, toBlob, analyze };
 }
 
@@ -47,20 +47,21 @@ afterEach(() => {
 });
 
 describe("manual capture", () => {
-  it("analyzes the frozen source used by the mirrored 3:4 JPEG, even if the pose is unavailable", async () => {
-    const { result, frame, output, video, copy, draw, translate, scale, toBlob, analyze } = camera();
+  it.each(["manual", "automatic"])("uses the frozen source orientation in the %s 3:4 JPEG", async method => {
+    const { result, frame, output, video, copy, draw, translate, scale, toBlob, analyze } =
+      camera(method === "automatic" ? () => true : undefined);
     expect(copy).toHaveBeenCalledWith(video, 0, 0);
     expect(analyze).toHaveBeenCalledWith(frame);
     expect(draw).toHaveBeenCalledWith(frame, 350, 0, 900, 1200, 0, 0, 900, 1200);
     expect(output).toMatchObject({ width: 900, height: 1200 });
-    expect(translate).toHaveBeenCalledWith(900, 0);
-    expect(scale).toHaveBeenCalledWith(-1, 1);
+    expect(translate).not.toHaveBeenCalled();
+    expect(scale).not.toHaveBeenCalled();
     expect(toBlob.mock.calls[0].slice(1)).toEqual(["image/jpeg", 0.95]);
     const photo = new Blob(["jpeg"], { type: "image/jpeg" });
     toBlob.mock.calls[0][0](photo);
     await expect(result).resolves.toMatchObject({
       photo,
-      snapshot: { referenceId: "sample", mode: "pose", capturedAtMs: 2000, status: "unavailable", mirrored: true },
+      snapshot: { referenceId: "sample", mode: "pose", capturedAtMs: 2000, status: "unavailable", mirrored: false },
     });
   });
 
