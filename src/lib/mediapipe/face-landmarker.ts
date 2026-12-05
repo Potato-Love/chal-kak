@@ -16,9 +16,19 @@ export async function createFaceLandmarker(runningMode: "IMAGE" | "VIDEO") {
 }
 
 let imageModel: Promise<FaceLandmarker> | undefined;
+let imageModelInstance: FaceLandmarker | undefined;
+
+export class FaceCropInferenceError extends Error {}
+
+export function releaseFailedImageFaceLandmarker(model: FaceLandmarker) {
+  if (imageModelInstance !== model) return;
+  imageModel = undefined;
+  imageModelInstance = undefined;
+  model.close();
+}
 
 export function getImageFaceLandmarker() {
-  imageModel ??= createFaceLandmarker("IMAGE").catch(error => {
+  imageModel ??= createFaceLandmarker("IMAGE").then(model => (imageModelInstance = model)).catch(error => {
     imageModel = undefined;
     throw error;
   });
@@ -55,7 +65,13 @@ export function detectFaceForFrame(
   const context = crop && (cropContext ?? createFaceContext());
   if (!crop || !context) return full;
   context.drawImage(source, crop.x, crop.y, crop.size, crop.size, 0, 0, context.canvas.width, context.canvas.height);
-  const result = (cropModel ?? model).detect(context.canvas);
+  let result;
+  try {
+    result = (cropModel ?? model).detect(context.canvas);
+  } catch (error) {
+    if (cropModel) throw new FaceCropInferenceError("Cropped face inference failed", { cause: error });
+    throw error;
+  }
   const count = result.faceLandmarks.length;
   return count === 1 ? {
     count,
@@ -81,7 +97,12 @@ export function estimateAdaptiveReferenceFace(image: HTMLImageElement, pose?: Po
     signal?.addEventListener("abort", cancel, { once: true });
     void getImageFaceLandmarker().then(model => {
       if (finished) return;
-      finish(detectFaceForFrame(model, image, { width: image.naturalWidth, height: image.naturalHeight }, pose));
+      try {
+        finish(detectFaceForFrame(model, image, { width: image.naturalWidth, height: image.naturalHeight }, pose));
+      } catch {
+        releaseFailedImageFaceLandmarker(model);
+        finish();
+      }
     }).catch(cancel);
   });
 }

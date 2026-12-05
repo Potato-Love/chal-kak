@@ -1,0 +1,155 @@
+import { useId } from "react";
+import type { GuidanceGeometry, GuidanceVisual, GuideDirection } from "../../../types/guidance";
+import { guideFrame } from "../../composition/composition-matcher";
+import "./active-correction-guide.css";
+
+const rotation: Record<GuideDirection, number> = { right: 0, down: 90, left: 180, up: -90 };
+
+function Lines({ currentLine, targetLine, extraLine }: GuidanceGeometry) {
+  return (
+    <>
+      {currentLine && <line x1={currentLine[0].x} y1={currentLine[0].y} x2={currentLine[1].x} y2={currentLine[1].y} />}
+      {extraLine && <line x1={extraLine[0].x} y1={extraLine[0].y} x2={extraLine[1].x} y2={extraLine[1].y} />}
+      {targetLine && <line x1={targetLine[0].x} y1={targetLine[0].y} x2={targetLine[1].x} y2={targetLine[1].y}
+        strokeDasharray="4 5" strokeOpacity=".85" />}
+    </>
+  );
+}
+
+function Arrow({ direction, size, tip }: { direction: GuideDirection; size: number; tip: string }) {
+  return <path transform={`rotate(${rotation[direction]})`} d={`M 8 0 H ${size}`} markerEnd={tip} />;
+}
+
+function Turn({ clockwise, size, tip }: { clockwise: boolean; size: number; tip: string }) {
+  const side = clockwise ? 1 : -1;
+  return <path d={`M ${-size * side} 0 A ${size} ${size} 0 0 ${clockwise ? 1 : 0} ${size * side} 0`} markerEnd={tip} />;
+}
+
+function Yaw({ direction, size, tip }: { direction: "left" | "right"; size: number; tip: string }) {
+  const side = direction === "right" ? 1 : -1;
+  return <path d={`M ${-side * size} 8 Q 0 ${size * .75} ${side * size} 8`} markerEnd={tip} />;
+}
+
+function Depth({ toward }: { toward: boolean }) {
+  const chevron = toward ? "M 10 -3 L 14 0 L 10 3" : "M 14 -3 L 10 0 L 14 3";
+  return (
+    <>
+      <circle r="6" strokeDasharray="2 3" />
+      {[0, 90, 180, 270].map(angle => <path key={angle} d={chevron} transform={`rotate(${angle})`} />)}
+      <circle r="11" data-depth-pulse={toward ? "toward" : "away"} />
+    </>
+  );
+}
+
+function Eyes({ state }: { state: "open" | "closed" | "unavailable" }) {
+  return (
+    <g transform="translate(0 -13)">
+      {[-10, 10].map(x => (
+        <g key={x} transform={`translate(${x} 0)`}>
+          {state === "open" && <><path d="M -7 0 Q 0 -7 7 0 Q 0 7 -7 0 Z" /><circle r="1.6" fill="currentColor" /></>}
+          {state === "closed" && <path d="M -7 -2 Q 0 5 7 -2 M -4 1 L -5 5 M 4 1 L 5 5" />}
+          {state === "unavailable" && <path d="M -7 0 Q 0 -7 7 0 Q 0 7 -7 0 Z M -6 -6 L 6 6" />}
+        </g>
+      ))}
+    </g>
+  );
+}
+
+function CameraIcon() {
+  return (
+    <>
+      <rect x="-9" y="-7" width="18" height="14" rx="3" />
+      <circle r="3" />
+      <path d="M -5 -7 L -3 -10 H 3 L 5 -7" />
+    </>
+  );
+}
+
+function glyph({ visual, size, tip, geometry }: { visual: GuidanceVisual; size: number; tip: string; geometry: GuidanceGeometry }) {
+  switch (visual.kind) {
+    case "joint":
+      return <><circle r="6" />{visual.turn && <Turn clockwise={visual.turn === "clockwise"} size={size} tip={tip} />}</>;
+    case "segment":
+      return <><circle r="6" />{visual.direction && <Arrow direction={visual.direction} size={size} tip={tip} />}</>;
+    case "depth":
+      return <Depth toward={visual.direction === "toward"} />;
+    case "torso-yaw":
+      return <><circle r="6" /><Yaw direction={visual.direction} size={size} tip={tip} /></>;
+    case "torso-lean":
+      return <><circle r="5" /><Arrow direction={visual.direction} size={size} tip={tip} /></>;
+    case "shoulder-tilt":
+      return <><circle r="6" /><Arrow direction="up" size={size} tip={tip} /></>;
+    case "face-yaw":
+      return <Yaw direction={visual.direction} size={size} tip={tip} />;
+    case "face-pitch": {
+      const side = visual.direction === "up" ? -1 : 1;
+      return <path d={`M 0 ${-side * size * .5} Q ${size * .65} 0 0 ${side * size * .62}`} markerEnd={tip} />;
+    }
+    case "face-roll":
+      return <Turn clockwise={visual.direction === "clockwise"} size={size} tip={tip} />;
+    case "eyes":
+      return <Eyes state={visual.state} />;
+    case "subject-move":
+      return <><circle r="5" /><Arrow direction={visual.direction} size={size} tip={tip} /></>;
+    case "camera-tilt":
+      return <><CameraIcon /><Arrow direction={visual.direction} size={size} tip={tip} /></>;
+    case "camera-distance":
+      return <><CameraIcon /><path d={visual.direction === "toward" ? "M 0 24 V 12" : "M 0 12 V 24"} markerEnd={tip} /></>;
+    case "framing": {
+      const { bounds, anchor } = geometry;
+      if (!bounds) return null;
+      const left = Math.max(6, bounds.left) - anchor.x;
+      const right = Math.min(guideFrame.width - 6, bounds.right) - anchor.x;
+      const top = Math.max(6, bounds.top) - anchor.y;
+      const bottom = Math.min(guideFrame.height - 6, bounds.bottom) - anchor.y;
+      const c = Math.min(16, (right - left) / 3, (bottom - top) / 3);
+      if (c < 4) return null;
+      return <path d={`M ${left} ${top + c} V ${top} h ${c}
+        M ${right - c} ${top} H ${right} v ${c}
+        M ${right} ${bottom - c} V ${bottom} h ${-c}
+        M ${left + c} ${bottom} H ${left} v ${-c}`} strokeDasharray="4 3" />;
+    }
+  }
+}
+
+export function visibleGlyphAnchor(geometry: GuidanceGeometry, extent: number) {
+  return {
+    x: Math.min(guideFrame.width - extent, Math.max(extent, geometry.anchor.x)),
+    y: Math.min(guideFrame.height - extent, Math.max(extent, geometry.anchor.y)),
+  };
+}
+
+export function ActiveCorrectionGuide({ visual, geometry, advisory }: {
+  visual: GuidanceVisual;
+  geometry: GuidanceGeometry;
+  advisory?: boolean;
+}) {
+  const markerId = useId();
+  const tip = `url(#${markerId})`;
+  const size = Math.max(18, Math.min(visual.kind.startsWith("face-") ? 46 : 31, geometry.size));
+  const { anchor } = geometry;
+  const glyphAnchor = visual.kind === "framing" ? anchor : visibleGlyphAnchor(geometry, size + 7);
+  const moved = glyphAnchor.x !== anchor.x || glyphAnchor.y !== anchor.y;
+  const direction = "direction" in visual ? visual.direction :
+    visual.kind === "joint" ? visual.motion : visual.kind === "eyes" ? visual.state :
+    visual.kind === "shoulder-tilt" ? "up" : undefined;
+  return (
+    <g data-testid="active-correction" data-kind={visual.kind} data-direction={direction} data-advisory={!!advisory} data-anchor-x={anchor.x} data-anchor-y={anchor.y}
+      data-camera-correction="" color={advisory ? "#7de8ff" : "#ffd36b"}
+      stroke="currentColor" fill="none" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      <defs>
+        <marker id={markerId} markerWidth="5" markerHeight="6" viewBox="0 0 5 6" refX="4" refY="3" orient="auto">
+          <path d="M 1 1 L 4 3 L 1 5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+        </marker>
+      </defs>
+      <Lines {...geometry} />
+      {moved && <>
+        <circle cx={anchor.x} cy={anchor.y} r="3" />
+        <line x1={anchor.x} y1={anchor.y} x2={glyphAnchor.x} y2={glyphAnchor.y} strokeDasharray="2 4" />
+      </>}
+      <g transform={`translate(${glyphAnchor.x} ${glyphAnchor.y})`}>
+        {glyph({ visual, size, tip, geometry })}
+      </g>
+    </g>
+  );
+}

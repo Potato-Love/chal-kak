@@ -1,10 +1,13 @@
 import type { FaceAxis, FaceAxisComparison, FaceComparisonStatus, FaceSample } from "../../types/face";
+import { corroboratedScale } from "../composition/scale-guidance";
 import { faceAxes } from "../../types/face";
 import type { MatchStatus } from "../../types/matching";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { autoShootPolicy, isPoseStable } from "../capture/auto-shoot";
 import { guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } from "../composition/composition-matcher";
 import { assessmentStatus, inFrame, matchPolicy, requiredMatchStatus } from "../matching/match-policy";
+import { analyzeBody3D } from "../pose/body-local-3d-comparator";
+import { depthCues } from "./depth-guidance";
 import { compareOrientation } from "../orientation/orientation-analyzer";
 import { buildGuidanceCandidates, compositionCues, type GuidanceAction } from "./guidance-engine";
 import { evaluateLiveMatch } from "./live-match";
@@ -22,19 +25,32 @@ export const adaptiveCapturePolicy = {
 } as const;
 
 interface EyeCueObservation {
-  readonly issue: "open" | "closed" | "unavailable";
+  readonly issue: "mismatch" | "unavailable";
   readonly since: number;
   readonly sampledAt: number;
 }
 
 export function observeEyeCue(previous: EyeCueObservation | undefined, match: ReturnType<typeof evaluateAdaptiveMatch>, sampledAt: number): EyeCueObservation | undefined {
   const issue = match.eyes === "unavailable" ? "unavailable" :
-    match.eyes === "not-matched" && (match.currentEyes === "open" || match.currentEyes === "closed") ? match.currentEyes : undefined;
+    match.eyes === "not-matched" ? "mismatch" : undefined;
   if (!issue) return;
   if (previous?.sampledAt === sampledAt && previous.issue === issue) return previous;
   const uninterrupted = previous?.issue === issue && sampledAt > previous.sampledAt &&
     sampledAt - previous.sampledAt < adaptiveCapturePolicy.maxSampleGapMs;
   return { issue, since: uninterrupted ? previous.since : sampledAt, sampledAt };
+}
+
+export function sustainedEyeIssue(observation?: EyeCueObservation) {
+  return !!observation && observation.sampledAt - observation.since >= adaptiveCapturePolicy.eyeCueHoldMs;
+}
+
+export function adaptiveAutoSample(
+  match: Pick<ReturnType<typeof evaluateAdaptiveMatch>, "autoShootMatch" | "settings">,
+  sustained: boolean, faceTime?: number, lastFaceTime?: number,
+): "reset" | "wait" | "observe" {
+  if (!match.autoShootMatch || sustained) return "reset";
+  if (!match.settings.direction && !match.settings.eyes) return "observe";
+  return faceTime !== undefined && faceTime !== lastFaceTime ? "observe" : "wait";
 }
 
 const tolerances: Record<FaceAxis, number> = {
@@ -138,10 +154,11 @@ export function evaluateAdaptiveMatch(selection: ReferenceSelection, frame?: Fra
   };
 }
 
-function faceCues(match: ReturnType<typeof evaluateAdaptiveMatch>, mirror: boolean, sustainedEyes: boolean): GuidanceAction[] {
+export function faceCues(match: Pick<ReturnType<typeof evaluateAdaptiveMatch>,
+  "faceDirection" | "axes" | "targetEyes" | "eyes">, mirror: boolean, sustainedEyes: boolean): GuidanceAction[] {
   if (match.faceDirection === "unavailable") {
     return [{
-      key: "face:visibility", actor: "system", priority: "blocking",
+      key: "face:visibility", actor: "system", priority: "blocking", visual: { kind: "framing", region: "face" },
       text: "얼굴 방향을 확인할 수 있도록 얼굴을 화면에 넣고 가림과 조명을 확인해 주세요.",
     }];
   }
@@ -154,61 +171,75 @@ function faceCues(match: ReturnType<typeof evaluateAdaptiveMatch>, mirror: boole
       return [{
         key: `face:${axis}:${positive}`, oppositeKey: `face:${axis}:${!positive}`,
         actor: "subject", priority: "direction", score: Math.abs(measurement.error) / measurement.tolerance,
+        visual: axis === "yawProxy" ? { kind: "face-yaw", direction: positive ? "right" : "left" } :
+          axis === "pitchProxy" ? { kind: "face-pitch", direction: positive ? "down" : "up" } :
+          { kind: "face-roll", direction: positive ? "clockwise" : "counterclockwise" },
+        evidence: { space: "source-image", unit: axis === "rollDegrees" ? "degrees" : "image-ratio",
+          target: measurement.target, current: measurement.current, normalizedError: Math.abs(measurement.error) / measurement.tolerance },
         text: axis === "pitchProxy" ? (positive ? "턱을 살짝 내려 주세요." : "턱을 살짝 들어 주세요.") :
           `고개를 화면 ${side}으로 조금 ${axis === "yawProxy" ? "돌려" : "기울여"} 주세요.`,
       }];
     }).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   }
   if (sustainedEyes && match.eyes === "unavailable") return [{
-    key: "face:eyes:visibility", priority: "direction", actor: "system",
+    key: "face:eyes:visibility", priority: "direction", actor: "system", visual: { kind: "eyes", state: "unavailable" },
     text: "눈 상태를 확인할 수 있도록 얼굴을 화면에 넣고 가림과 조명을 확인해 주세요.",
   }];
-  return sustainedEyes && match.eyes === "not-matched" ? [{
-    key: `face:eyes:${match.targetEyes}`, priority: "direction", actor: "subject",
-    text: match.targetEyes === "open" ? "눈을 떠 주세요." : "눈을 살짝 감아 주세요.",
+  return sustainedEyes && match.eyes === "not-matched" && (match.targetEyes === "open" || match.targetEyes === "closed") ? [{
+    key: `face:eyes:${match.targetEyes}`, priority: "direction", actor: "subject", visual: { kind: "eyes", state: match.targetEyes },
+    text: match.targetEyes === "open" ? "양쪽 눈을 떠 주세요." : "양쪽 눈을 감아 주세요.",
   }] : [];
+}
+
+export function faceCompositionDistance({ targetFace, currentFace, faceDirection }: ReturnType<typeof evaluateAdaptiveMatch>) {
+  if (faceDirection !== "matched" || !targetFace || !currentFace) return;
+  const scale = (face: FaceSample) => ({
+    eyes: face.eyeSpan * Math.hypot(guideFrame.width / guideFrame.height, 1),
+    width: face.composition.width * guideFrame.width / guideFrame.height,
+    height: face.composition.height,
+  });
+  return corroboratedScale(scale(targetFace), scale(currentFace));
 }
 
 export function buildAdaptiveGuidance(
   selection: ReferenceSelection, frame: FrameAnalysis, match: ReturnType<typeof evaluateAdaptiveMatch>,
-  mirror: boolean, requireFraming: boolean, sustainedEyes: boolean,
+  mirror: boolean, requireFraming: boolean, sustainedEyes: boolean, suppressAdvisory = false,
 ): GuidanceAction[] {
   const { reference, mode } = selection;
   if (frame.multipleSubjects) return [{
-    key: "analysis:subjects", actor: "system", priority: "blocking", text: "한 명만 화면에 나오도록 위치를 조정해 주세요.",
+    key: "analysis:subjects", actor: "system", priority: "blocking", visual: { kind: "framing", region: reference.kind === "face-only" ? "face" : "body" }, text: "한 명만 화면에 나오도록 위치를 조정해 주세요.",
   }];
   if (!match.body) {
     if (!match.currentFace || match.faceDirection === "unavailable") return faceCues(match, mirror, false);
     if (mode === "full-composition" && match.composition !== "matched") {
-      const { targetFace, currentFace } = match;
-      const span = targetFace ? targetFace.eyeSpan - currentFace.eyeSpan : 0;
-      const width = targetFace ? targetFace.composition.width - currentFace.composition.width : 0;
-      const height = targetFace ? targetFace.composition.height - currentFace.composition.height : 0;
-      const corroborated = match.faceDirection === "matched" && Math.abs(span) >= 0.015 &&
-        Math.sign(span) === Math.sign(width) && Math.sign(span) === Math.sign(height);
-      const cues = compositionCues(match, mirror, corroborated ? span : null);
+      const cues = compositionCues(match, mirror, faceCompositionDistance(match), true);
       // With an orientation mismatch, correct the head before issuing an uncorroborated scale cue.
       if (match.faceDirection === "matched" || cues.some(cue => cue.key !== "composition:frame")) return cues;
     }
     return faceCues(match, mirror, sustainedEyes);
   }
   const pose = frame.pose;
-  const orientation = compareOrientation(reference.pose, poseInOutputFrame(pose));
+  const visiblePose = poseInOutputFrame(pose);
+  const orientation = compareOrientation(reference.pose, visiblePose, undefined, reference.scope);
   const bodyCues = buildGuidanceCandidates({
     pose, match: match.body, orientation: {
       ...orientation, head: reference.kind === "hybrid" ? "unavailable" : orientation.head,
     }, mode, mirror, requireFraming,
   });
-  if (bodyCues[0]?.priority === "blocking") return bodyCues;
-  if (match.faceDirection === "unavailable") return faceCues(match, mirror, false);
-  return bodyCues.length ? bodyCues : faceCues(match, mirror, sustainedEyes);
+  if (bodyCues.length && !bodyCues[0].advisory) return bodyCues;
+  const face = faceCues(match, mirror, sustainedEyes);
+  if (face.length || suppressAdvisory) return face;
+  if (bodyCues.length) return bodyCues;
+  if (match.status !== "matched" || (match.settings.eyes && match.eyes !== "matched") ||
+      !visiblePose?.worldLandmarks || reference.scope?.kind === "single-limb") return [];
+  return depthCues(analyzeBody3D(reference.pose, visiblePose, reference.scope), orientation.torsoAxes);
 }
 
 export function stableAdaptiveFrame(selection: ReferenceSelection, before: FrameAnalysis, after: FrameAnalysis): boolean {
   const { reference } = selection;
   if (before.multipleSubjects || after.multipleSubjects) return false;
   const faceOnly = reference.kind === "face-only";
-  if (!faceOnly && (!before.pose || !after.pose || !isPoseStable(before.pose, after.pose, reference.scope?.joints))) return false;
+  if (!faceOnly && (!before.pose || !after.pose || !isPoseStable(before.pose, after.pose, reference.scope?.joints, reference.scope?.segments))) return false;
   if (!faceComparisonSettings(selection).direction) return !faceOnly;
   const a = before.face;
   const b = after.face;

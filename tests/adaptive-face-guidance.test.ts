@@ -109,6 +109,17 @@ describe("adaptive comparison and cues", () => {
     const analysis = { pose: { ...pose, landmarks: alteredLandmarks }, face: { ...face, direction: { ...face.direction, yawProxy: 0.12 } } };
     const match = evaluateAdaptiveMatch(selection, analysis);
     expect(buildAdaptiveGuidance(selection, analysis, match, false, true, true)[0].priority).toBe("pose");
+    const noFace = { pose: analysis.pose };
+    const missing = evaluateAdaptiveMatch(selection, noFace);
+    expect(missing.autoShootMatch).toBe(false);
+    expect(buildAdaptiveGuidance(selection, noFace, missing, false, true, true)[0].priority).toBe("pose");
+  });
+
+  it.each([["open", "떠"], ["closed", "감아"]] as const)("corrects a current wink when the reference eyes are %s", (eyes, verb) => {
+    const selection = select([], { ...face, eyes });
+    const analysis = { face: { ...face, eyes: "wink" as const } };
+    const result = evaluateAdaptiveMatch(selection, analysis);
+    expect(buildAdaptiveGuidance(selection, analysis, result, false, false, true)[0].text).toBe(`양쪽 눈을 ${verb} 주세요.`);
   });
 
   it("suppresses a brief blink, keeps independent closed-eye targets and excludes winks", () => {
@@ -122,7 +133,7 @@ describe("adaptive comparison and cues", () => {
     for (const time of [300, 500, 700, 900]) observation = observeEyeCue(observation, match, time);
     const sustained = observation!.sampledAt - observation!.since >= adaptiveCapturePolicy.eyeCueHoldMs;
     expect(buildAdaptiveGuidance(selection, open, match, false, false, false)).toEqual([]);
-    expect(buildAdaptiveGuidance(selection, open, match, false, false, sustained)[0].text).toBe("눈을 살짝 감아 주세요.");
+    expect(buildAdaptiveGuidance(selection, open, match, false, false, sustained)[0].text).toBe("양쪽 눈을 감아 주세요.");
     expect(evaluateAdaptiveMatch(select([], { ...face, eyes: "wink" }), open).eyes).toBe("excluded");
   });
 });
@@ -150,6 +161,26 @@ afterEach(() => {
 });
 
 describe("adaptive shutter and session", () => {
+  it("rejects a final frame containing a second subject even when a face is matched", async () => {
+    const { result, encode } = camera(select(), [{ face, multipleSubjects: true }]);
+    await expect(result).resolves.toBeUndefined();
+    expect(encode).not.toHaveBeenCalled();
+  });
+
+  it("reuses signed face direction advice in Review and excludes Body from Face-only results", () => {
+    const selection = select();
+    const analysis = { face: { ...face, direction: { ...face.direction, pitchProxy: 0.35 } } };
+    const match = evaluateAdaptiveMatch(selection, analysis);
+    const outcome = diagnoseCapture({
+      referenceId: "test", mode: "pose", capturedAtMs: 0, status: match.status,
+      pose: match.poseAssessment,
+      face: { kind: "face-only", settings: match.settings, axes: match.axes,
+        direction: match.faceDirection, eyes: match.eyes, targetEyes: match.targetEyes, currentEyes: match.currentEyes },
+    });
+    expect(outcome.pose).toBe("비교 대상 아님");
+    expect(outcome.tip).toBe(buildAdaptiveGuidance(selection, analysis, match, false, false, true)[0].text);
+  });
+
   it("checks face movement against the first and previous frame without changing body hold time", () => {
     const selection = select();
     const stable = (a: FrameAnalysis, b: FrameAnalysis) => stableAdaptiveFrame(selection, a, b);

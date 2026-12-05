@@ -1,3 +1,4 @@
+import { depthGuidePolicy } from "../matching/match-policy";
 import type { GuidanceAction } from "./guidance-engine";
 
 export const oneCuePolicy = {
@@ -13,6 +14,7 @@ export const oneCuePolicy = {
 interface TimedCue {
   readonly action: GuidanceAction;
   readonly since: number;
+  readonly depthAnchor?: number;
 }
 
 export interface OneCueState {
@@ -22,6 +24,13 @@ export interface OneCueState {
   readonly lastActive?: TimedCue;
   readonly missingSince?: number;
   readonly eligible?: boolean;
+}
+
+function depthIsStable(cue: TimedCue, action: GuidanceAction) {
+  if (action.visual?.kind !== "depth") return true;
+  const current = action.evidence?.current;
+  return current !== undefined && cue.depthAnchor !== undefined &&
+    Math.abs(current - cue.depthAnchor) <= depthGuidePolicy.maxCurrentDrift;
 }
 
 export function advanceOneCue(
@@ -35,20 +44,23 @@ export function advanceOneCue(
   const best = candidates[0];
   const prior = recent?.active;
   const current = candidates.find(cue => cue.key === prior?.action.key);
-  const active = prior && current ? { action: current, since: prior.since } : undefined;
+  const active = prior && current && depthIsStable(prior, current) ? { ...prior, action: current } : undefined;
   const inactiveSince = active ? undefined : recent?.missingSince ?? (prior ? sampledAt : undefined);
   const lastActive = inactiveSince !== undefined && sampledAt - inactiveSince >= oneCuePolicy.minimumDisplayMs
     ? undefined : prior ?? recent?.lastActive;
   if (active && active.action.key === best?.key) {
     return { lastSampleAt: sampledAt, active, eligible: true };
   }
-  const pending = best ? {
-    action: best, since: recent?.pending?.action.key === best.key ? recent.pending.since : sampledAt,
-  } : undefined;
+  const previousPending = recent?.pending;
+  const pending = best ? previousPending?.action.key === best.key && depthIsStable(previousPending, best)
+    ? { ...previousPending, action: best }
+    : { action: best, since: sampledAt, depthAnchor: best.visual?.kind === "depth" ? best.evidence?.current : undefined }
+    : undefined;
   const blocking = best?.priority === "blocking";
   const opposite = !!best && best.key === lastActive?.action.oppositeKey;
   const settle = best?.personMissing ? oneCuePolicy.personMissingSettleMs
-    : blocking ? oneCuePolicy.blockingSettleMs : opposite ? oneCuePolicy.oppositeSettleMs : oneCuePolicy.settleMs;
+    : blocking ? oneCuePolicy.blockingSettleMs : opposite ? oneCuePolicy.oppositeSettleMs :
+      best?.visual?.kind === "depth" ? depthGuidePolicy.settleMs : oneCuePolicy.settleMs;
 
   // Similar eligible corrections do not displace a cue merely because their ranking jittered.
   const competitive = !active || !best || active.action.priority !== best.priority ||
@@ -56,10 +68,11 @@ export function advanceOneCue(
   const maySwitch = !active || blocking ||
     (competitive && sampledAt - active.since >= oneCuePolicy.minimumDisplayMs);
   if (pending && maySwitch && sampledAt - pending.since >= settle) {
-    return { lastSampleAt: sampledAt, active: { action: pending.action, since: sampledAt }, eligible: true };
+    return { lastSampleAt: sampledAt, active: { ...pending, since: sampledAt }, eligible: true };
   }
   const missingSince = lastActive ? inactiveSince : undefined;
-  const holdDisplay = !blocking && missingSince !== undefined && sampledAt - missingSince < oneCuePolicy.releaseMs;
+  const holdDisplay = prior?.action.visual?.kind !== "depth" && !blocking &&
+    missingSince !== undefined && sampledAt - missingSince < oneCuePolicy.releaseMs;
   return { lastSampleAt: sampledAt, active: active ?? (holdDisplay ? prior : undefined),
     pending, lastActive, missingSince, eligible: !!active };
 }

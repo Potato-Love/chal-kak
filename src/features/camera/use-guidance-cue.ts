@@ -4,10 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { GuidanceAction } from "../guidance/guidance-engine";
 import { advanceOneCue, oneCuePolicy, type OneCueState } from "../guidance/one-cue-controller";
 
+function jointTurn(action: GuidanceAction) {
+  return action.visual?.kind === "joint" ? action.visual.turn : undefined;
+}
+
 export function useGuidanceCue(suspended: boolean, mirror: boolean) {
   const progress = useRef<OneCueState | undefined>(undefined);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [display, setDisplay] = useState<{ action: GuidanceAction; mirror: boolean; eligible: boolean }>();
+  const [display, setDisplay] = useState<{ action: GuidanceAction; mirror: boolean }>();
 
   const reset = useCallback(() => {
     clearTimeout(expiry.current);
@@ -34,16 +38,15 @@ export function useGuidanceCue(suspended: boolean, mirror: boolean) {
     }
     const next = advanceOneCue(progress.current, candidates, sampledAt);
     progress.current = next;
-    const action = next.active?.action;
-    const eligible = !!next.eligible;
+    const action = next.eligible ? next.active?.action : undefined;
     setDisplay(previous => action
       ? previous?.action.key === action.key && previous.action.text === action.text &&
-        previous.mirror === mirror && previous.eligible === eligible ? previous : { action, mirror, eligible }
+        previous.mirror === mirror && jointTurn(previous.action) === jointTurn(action) ? previous : { action, mirror }
       : undefined);
     clearTimeout(expiry.current);
     if (next.active || next.pending) expiry.current = setTimeout(reset, remaining);
   }
 
   const cue = !suspended && display?.mirror === mirror ? display : undefined;
-  return { cue: cue?.action, voiceCue: cue?.eligible ? cue.action : undefined, sample, reset };
+  return { cue: cue?.action, sample, reset };
 }

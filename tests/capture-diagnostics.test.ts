@@ -29,7 +29,7 @@ describe("orientation and 3D cues", () => {
       ...point, x: (point.z ?? 0) + 0.5, y: point.y, z: -point.x,
     }));
     const turned = { ...reference, worldLandmarks };
-    expect(compareOrientation(reference, turned)).toEqual({ torso: "not-matched", head: "matched" });
+    expect(compareOrientation(reference, turned)).toMatchObject({ torso: "not-matched", head: "matched" });
     expect(compareBodyLocal3D(reference, turned)).toBe("matched");
   });
 
@@ -39,14 +39,14 @@ describe("orientation and 3D cues", () => {
     const landmarks = reference.landmarks.map((point, i) => i === 0 ? { ...point, x: point.x + 0.05 } : point);
     const changed = { ...reference, worldLandmarks, landmarks };
     expect(compareBodyLocal3D(reference, changed)).toBe("not-matched");
-    expect(compareOrientation(reference, changed)).toEqual({ torso: "matched", head: "not-matched" });
+    expect(compareOrientation(reference, changed)).toMatchObject({ torso: "matched", head: "not-matched" });
   });
 
   it("withholds cues when the head is obscured or world landmarks are missing", () => {
     const reference = subject();
     const landmarks = reference.landmarks.map((point, index) => index === 7 ? { ...point, visibility: 0.25 } : point);
     const unclear = { ...reference, worldLandmarks: undefined, landmarks };
-    expect(compareOrientation(reference, unclear)).toEqual({ torso: "unavailable", head: "unavailable" });
+    expect(compareOrientation(reference, unclear)).toMatchObject({ torso: "matched", head: "unavailable", torsoAxes: { yaw: { status: "unavailable" } } });
     expect(compareBodyLocal3D(reference, unclear)).toBe("unavailable");
   });
 });

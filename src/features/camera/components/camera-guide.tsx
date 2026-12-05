@@ -5,13 +5,15 @@ import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference
 import type { MatchStatus } from "../../../types/matching";
 import { guideFrame } from "../../composition/composition-matcher";
 import {
-  adaptiveCapturePolicy, buildAdaptiveGuidance, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame,
+  adaptiveAutoSample, buildAdaptiveGuidance, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame, sustainedEyeIssue,
 } from "../../guidance/adaptive-match";
 import { captureVoiceCue } from "../../guidance/capture-feedback";
 import { usableLandmark } from "../../matching/match-policy";
 import { poseAngles, poseSegments } from "../../pose/pose-matcher";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
+import { correctionGeometry } from "../correction-geometry";
+import { ActiveCorrectionGuide } from "./active-correction-guide";
 import { useGuidanceCue } from "../use-guidance-cue";
 import type { VoiceCue } from "../../guidance/voice-controller";
 
@@ -19,15 +21,6 @@ const connections = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
   [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28],
 ];
-const cueJoints: Readonly<Record<string, readonly number[]>> = {
-  "joint:leftElbow": [11, 13, 15], "joint:rightElbow": [12, 14, 16],
-  "joint:leftHip": [11, 23, 25], "joint:rightHip": [12, 24, 26],
-  "joint:leftKnee": [23, 25, 27], "joint:rightKnee": [24, 26, 28],
-  "segment:leftUpperArm": [11, 13], "segment:rightUpperArm": [12, 14],
-  "segment:leftForearm": [13, 15], "segment:rightForearm": [14, 16],
-  "segment:leftThigh": [23, 25], "segment:rightThigh": [24, 26],
-  "segment:leftLowerLeg": [25, 27], "segment:rightLowerLeg": [26, 28],
-};
 const joints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const labels: Record<MatchStatus, string> = {
   matched: "일치", "not-matched": "보정 필요", unavailable: "분석 불가",
@@ -69,14 +62,20 @@ function CameraGuideAttempt({
   const stable = useCallback((a: FrameAnalysis, b: FrameAnalysis) => stableAdaptiveFrame(selection, a, b), [selection]);
   const { countdown, feedback, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, stable);
   const guidance = useGuidanceCue(countdown !== null || paused || capturing, mirror);
+  const [evaluation, setEvaluation] = useState<{
+    frame: FrameAnalysis;
+    match: ReturnType<typeof evaluateAdaptiveMatch>;
+    eyeNeedsCorrection: boolean;
+  }>();
   const eyeMismatch = useRef<ReturnType<typeof observeEyeCue>>(undefined);
   const lastAutoFace = useRef<number | undefined>(undefined);
   const faceSettings = faceComparisonSettings(selection);
   const wantsFace = faceSettings.direction || faceSettings.eyes;
-  const { result: live, analyze } = useLivePose(videoRef, !faceOnly, wantsFace, paused, sample => {
+  const { result: live, analyze, faceFailed } = useLivePose(videoRef, !faceOnly, wantsFace, paused, sample => {
     if (!sample) {
       onLiveAnalysis();
       eyeMismatch.current = undefined;
+      setEvaluation(undefined);
       lastAutoFace.current = undefined;
       guidance.reset();
       observe(undefined, performance.now());
@@ -86,34 +85,40 @@ function CameraGuideAttempt({
     onLiveAnalysis(analysis, sampledAt);
     const match = evaluateAdaptiveMatch(selection, analysis);
     const faceTime = analysis.faceSampledAt;
-    if (!match.autoShootMatch) {
+    eyeMismatch.current = observeEyeCue(eyeMismatch.current, match, faceTime ?? sampledAt);
+    const sustained = sustainedEyeIssue(eyeMismatch.current);
+    setEvaluation({ frame: analysis, match, eyeNeedsCorrection: sustained });
+    const autoSample = adaptiveAutoSample(match, sustained, faceTime, lastAutoFace.current);
+    if (autoSample === "reset") {
       lastAutoFace.current = undefined;
-      observe(undefined, sampledAt);
-    } else if (!match.settings.direction || faceTime !== lastAutoFace.current) {
+      observe(undefined, sampledAt, sustained);
+    } else if (autoSample === "observe") {
       lastAutoFace.current = faceTime;
       observe(analysis, sampledAt);
     }
-    eyeMismatch.current = observeEyeCue(eyeMismatch.current, match, match.currentEyes ? faceTime ?? sampledAt : sampledAt);
     if (paused || capturing || countdown !== null) return;
-    const eyeIssue = eyeMismatch.current;
-    const sustained = !!eyeIssue && eyeIssue.sampledAt - eyeIssue.since >= adaptiveCapturePolicy.eyeCueHoldMs;
-    guidance.sample(buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained), sampledAt);
+    guidance.sample(buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained,
+      autoEnabled && match.autoShootMatch && !sustained), sampledAt);
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
   const current = live.phase === "tracking" ? live.analysis : undefined;
-  const match = evaluateAdaptiveMatch(selection, current);
-  const eligibleMatch = autoEnabled ? match.autoShootMatch : match.status === "matched";
+  const evaluated = evaluation?.frame === current ? evaluation : undefined;
+  const match = evaluated?.match ?? evaluateAdaptiveMatch(selection, current);
+  const ready = !evaluated?.eyeNeedsCorrection && (!wantsFace || current?.faceSampledAt !== undefined);
+  const eligibleMatch = ready && (autoEnabled ? match.autoShootMatch : match.status === "matched");
   const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, feedback, autoRejected);
-  const correction = guidance.voiceCue;
-  const speechCue = statusCue?.interrupt ? statusCue : correction
-    ? { key: correction.key, text: correction.text, interrupt: correction.priority === "blocking", repeat: correction.priority !== "blocking" }
+  const correction = !statusCue?.interrupt && live.phase === "tracking" && !capturing &&
+    (!guidance.cue?.advisory || !autoEnabled || !eligibleMatch) ? guidance.cue : undefined;
+  const speechCue = correction
+    ? { key: correction.key, text: correction.text, interrupt: correction.priority === "blocking",
+      repeat: correction.priority !== "blocking", cancelOnWithdrawal: true }
     : statusCue;
   useEffect(() => stopVoice, [stopVoice, mirror]);
-  const { key, text, interrupt, repeat } = speechCue ?? {};
+  const { key, text, interrupt, repeat, cancelOnWithdrawal } = speechCue ?? {};
   useEffect(() => {
     if (paused || capturing) stopVoice();
-    else if (voiceEnabled) updateVoice(key && text ? { key, text, interrupt, repeat } : undefined);
-  }, [voiceEnabled, paused, capturing, key, text, interrupt, repeat, updateVoice, stopVoice]);
+    else if (voiceEnabled) updateVoice(key && text ? { key, text, interrupt, repeat, cancelOnWithdrawal } : undefined);
+  }, [voiceEnabled, paused, capturing, key, text, interrupt, repeat, cancelOnWithdrawal, updateVoice, stopVoice]);
   if (paused) return null;
   const { width, height } = guideFrame;
   const { points, targetBounds } = match;
@@ -122,10 +127,11 @@ function CameraGuideAttempt({
     ...poseSegments.filter(([key]) => scope.segments.includes(key)).map(([, a, b]) => [a, b]),
     ...poseAngles.filter(([key]) => scope.angles.includes(key)).flatMap(([, a, b, c]) => [[a, b], [b, c]]),
   ] : connections;
-  const highlighted = guidance.cue?.part ? cueJoints[guidance.cue.part] : undefined;
+  const visual = correction?.visual;
+  const geometry = visual && correctionGeometry(visual, match, mirror);
   const faceGuideEyeLine = (compositionMode ? match.targetFace : match.currentFace)?.eyeLine;
   const targetEyeLine = match.targetFace?.eyeLine;
-  const color = highlighted || match.pose === "matched" ? "#6ee7a5" : "#facc62";
+  const color = match.pose === "matched" ? "#6ee7a5" : "#facc62";
 
   return (
     <>
@@ -160,18 +166,21 @@ function CameraGuideAttempt({
             const a = points[from];
             const b = points[to];
             if (!usableLandmark(a, 0.25) || !usableLandmark(b, 0.25)) return null;
-            const warning = highlighted?.includes(from) && highlighted.includes(to);
-            return <line key={`${from}-${to}`} x1={a.x * width} y1={a.y * height} x2={b.x * width} y2={b.y * height} stroke={warning ? "#facc62" : undefined} />;
+            return <line key={`${from}-${to}`} x1={a.x * width} y1={a.y * height} x2={b.x * width} y2={b.y * height} />;
           })}
           {joints.map(index => {
             if (reference.scope && !reference.scope.joints.includes(index)) return null;
             const point = points[index];
             if (!usableLandmark(point, 0.25)) return null;
-            const warning = highlighted?.includes(index) ? "#facc62" : undefined;
-            return <circle key={index} cx={point.x * width} cy={point.y * height} r="2.5" fill={warning} stroke={warning} />;
+            return <circle key={index} cx={point.x * width} cy={point.y * height} r="2.5" />;
           })}
         </g>}
       </svg>
+      {visual && geometry && (
+        <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${width} ${height}`}>
+          <ActiveCorrectionGuide key={correction.key} visual={visual} geometry={geometry} advisory={!!correction.advisory} />
+        </svg>
+      )}
       {countdown !== null && (
         <div
           role="status"
@@ -182,10 +191,10 @@ function CameraGuideAttempt({
           </span>
         </div>
       )}
-      {live.phase === "tracking" && guidance.cue && (
+      {correction && (
         <div className="pointer-events-none absolute inset-x-3 top-4 flex justify-center">
-          <p data-testid="guidance-cue" className="max-w-full rounded-3xl bg-black/75 px-4 py-2 text-center text-sm font-semibold text-white">
-            {guidance.cue.text}
+          <p data-testid="guidance-cue" data-cue-key={correction.key} className="max-w-full rounded-3xl bg-black/75 px-4 py-2 text-center text-sm font-semibold text-white">
+            {correction.text}
           </p>
         </div>
       )}
@@ -197,6 +206,12 @@ function CameraGuideAttempt({
             <>
               <span role="alert">실시간 촬영 분석을 시작하지 못했습니다.</span>
               <button type="button" onClick={onRetry} className="min-h-11 px-2 underline">분석 다시 시도</button>
+            </>
+          )}
+          {faceFailed && live.phase !== "error" && (
+            <>
+              <span role="alert">얼굴 분석을 실행하지 못했습니다.</span>
+              <button type="button" onClick={onRetry} className="min-h-11 px-2 underline">얼굴 분석 다시 시도</button>
             </>
           )}
           {live.phase === "tracking" && (

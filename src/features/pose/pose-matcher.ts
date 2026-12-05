@@ -1,7 +1,7 @@
 import type { MatchAssessment, PoseMatchResult, PoseMeasurement, SegmentMeasurement } from "../../types/matching";
 import type { ReferenceScope } from "../../types/reference";
 import type { PoseData } from "../../types/pose";
-import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility } from "../matching/match-policy";
+import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility, validProjectedSegment } from "../matching/match-policy";
 
 export const poseAngles = [
   ["leftElbow", 11, 13, 15], ["rightElbow", 12, 14, 16],
@@ -21,21 +21,21 @@ function signedAngleDifference(a: number, b: number) {
 
 type Joint = keyof typeof bodyJointVisibility;
 
-function direction(pose: PoseData, from: Joint, to: Joint) {
+export function projectedDirection(pose: PoseData, from: Joint, to: Joint) {
   if (!usableBodyJoint(pose.landmarks, from) || !usableBodyJoint(pose.landmarks, to)) return null;
   const a = pose.landmarks[from];
   const b = pose.landmarks[to];
   const x = (b.x - a.x) * pose.frame.width;
   const y = (b.y - a.y) * pose.frame.height;
   const length = Math.hypot(x, y);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || length < 0.01) return null;
+  if (!validProjectedSegment(length, Math.min(pose.frame.width, pose.frame.height))) return null;
   return { degrees: Math.atan2(y, x) * 180 / Math.PI, unit: { x: x / length, y: y / length } };
 }
 
 function jointAngle(pose: PoseData, a: Joint, b: Joint, c: Joint) {
-  const first = direction(pose, b, a);
-  const second = direction(pose, b, c);
-  return first === null || second === null ? null : Math.abs(signedAngleDifference(first.degrees, second.degrees));
+  const first = projectedDirection(pose, b, a);
+  const second = projectedDirection(pose, b, c);
+  return first === null || second === null ? null : signedAngleDifference(second.degrees, first.degrees);
 }
 
 export function matchPose(reference: PoseData, current: PoseData, scope?: ReferenceScope): MatchAssessment<PoseMatchResult> {
@@ -53,17 +53,20 @@ export function matchPose(reference: PoseData, current: PoseData, scope?: Refere
     const target = jointAngle(reference, a, b, c);
     const actual = jointAngle(current, a, b, c);
     if (target === null || actual === null) return { status: "unavailable" };
-    const deltaDegrees = target - actual;
+    const deltaDegrees = Math.abs(target) - Math.abs(actual);
     jointErrors[name] = Math.abs(deltaDegrees);
-    joints[name] = { targetDegrees: target, currentDegrees: actual, deltaDegrees, confidence: confidence(a, b, c) };
+    joints[name] = {
+      targetDegrees: Math.abs(target), currentDegrees: Math.abs(actual), deltaDegrees,
+      confidence: confidence(a, b, c), currentSweepDegrees: actual,
+    };
     const tolerance = jointAngleTolerance(name);
     if (jointErrors[name] > tolerance) matched = false;
   }
 
   for (const [name, a, b] of poseSegments) {
     if (scope && !scope.segments.includes(name)) continue;
-    const target = direction(reference, a, b);
-    const actual = direction(current, a, b);
+    const target = projectedDirection(reference, a, b);
+    const actual = projectedDirection(current, a, b);
     if (target === null || actual === null) return { status: "unavailable" };
     const deltaDegrees = signedAngleDifference(target.degrees, actual.degrees);
     segmentErrors[name] = Math.abs(deltaDegrees);

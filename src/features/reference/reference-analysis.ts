@@ -4,7 +4,7 @@ import type { ReferenceData } from "../../types/reference";
 import { validateAdaptiveReference } from "./adaptive-reference";
 
 // Increment when the model, SDK, or validation policy changes.
-export const referenceAnalysisVersion = "adaptive-face-1";
+export const referenceAnalysisVersion = "adaptive-face-2";
 const successfulAnalysis = new Map<string, ReferenceData>();
 
 export function hasCurrentReferenceAnalysis(

@@ -75,6 +75,16 @@ describe("voice output", () => {
     expect(voice.events[1].cue.key).toBe("correction");
   });
 
+  it("withdraws a spoken movement when capture preparation takes priority", () => {
+    const voice = player();
+    voice.update(cue("depth:leftWrist:toward", { cancelOnWithdrawal: true }));
+    voice.update(captureVoiceCue(true, true, "holding"));
+    expect(voice.output.cancel).toHaveBeenCalledOnce();
+    voice.events[0].end();
+    vi.advanceTimersByTime(voicePolicy.minimumGapMs);
+    expect(voice.events[1].cue.key).toBe("capture:holding");
+  });
+
   it("cleans up delayed playback and treats synthesis errors as fallback", () => {
     const voice = player();
     voice.update(cue("first"));

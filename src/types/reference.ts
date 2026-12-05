@@ -14,6 +14,7 @@ export interface ReferenceScope {
 export interface FrameAnalysis {
   readonly pose?: PoseData;
   readonly face?: FaceSample;
+  readonly poseSampledAt?: number;
   readonly faceSampledAt?: number;
   readonly multipleSubjects?: boolean;
 }

@@ -1,4 +1,5 @@
 import { bodyJointVisibility, usableBodyJoint } from "../matching/match-policy";
+import { poseSegments, projectedDirection } from "../pose/pose-matcher";
 import type { PoseData } from "../../types/pose";
 
 export const autoShootPolicy = {
@@ -6,11 +7,12 @@ export const autoShootPolicy = {
   countdownMs: 2_000,
   maxSampleGapMs: 500,
   maxJointTravelRatio: 0.04,
+  maxSegmentDriftDegrees: 18,
 } as const;
 
 const joints = Object.keys(bodyJointVisibility).map(Number) as (keyof typeof bodyJointVisibility)[];
 
-export function isPoseStable(before: PoseData, after: PoseData, indices: readonly number[] = joints) {
+export function isPoseStable(before: PoseData, after: PoseData, indices: readonly number[] = joints, segments?: readonly string[]) {
   const { width, height } = before.frame;
   if (width !== after.frame.width || height !== after.frame.height) return false;
   if (!indices.length || !indices.every(joint => usableBodyJoint(before.landmarks, joint as typeof joints[number]) && usableBodyJoint(after.landmarks, joint as typeof joints[number]))) {
@@ -30,11 +32,20 @@ export function isPoseStable(before: PoseData, after: PoseData, indices: readonl
       ? vertical : Math.hypot(vertical, (Math.max(...xs) - Math.min(...xs)) * width);
   if (bodyHeight <= 0) return false;
 
-  return indices.every(joint => {
+  const positionsStable = indices.every(joint => {
     const original = before.landmarks[joint];
     const current = after.landmarks[joint];
     const distance = Math.hypot((current.x - original.x) * width, (current.y - original.y) * height);
     return distance <= bodyHeight * autoShootPolicy.maxJointTravelRatio;
+  });
+  return positionsStable && poseSegments.every(([key, from, to]) => {
+    if (segments && !segments.includes(key)) return true;
+    if (!indices.includes(from) || !indices.includes(to)) return true;
+    const original = projectedDirection(before, from, to);
+    const current = projectedDirection(after, from, to);
+    if (!original || !current) return false;
+    const dot = original.unit.x * current.unit.x + original.unit.y * current.unit.y;
+    return dot >= Math.cos(autoShootPolicy.maxSegmentDriftDegrees * Math.PI / 180);
   });
 }
 

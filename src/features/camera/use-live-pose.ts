@@ -5,10 +5,11 @@ import type { FaceLandmarker, PoseLandmarker } from "@mediapipe/tasks-vision";
 import type { PoseData } from "../../types/pose";
 import type { FrameAnalysis } from "../../types/reference";
 import { createPoseLandmarker } from "../../lib/mediapipe/pose-landmarker";
-import { createFaceContext, createFaceLandmarker, detectFaceForFrame, getImageFaceLandmarker } from "../../lib/mediapipe/face-landmarker";
+import { createFaceContext, createFaceLandmarker, detectFaceForFrame, FaceCropInferenceError, getImageFaceLandmarker, releaseFailedImageFaceLandmarker } from "../../lib/mediapipe/face-landmarker";
 import { faceBodyAssociation } from "../orientation/face-analysis";
 import { adaptiveCapturePolicy } from "../guidance/adaptive-match";
-import { liveFrameAction } from "./live-frame-policy";
+import { createFaceModelRecovery } from "./face-model-recovery";
+import { frameSubjectStatus, liveFrameAction } from "./live-frame-policy";
 
 type LiveAnalysis =
   | { phase: "loading" | "error" | "waiting-frame" }
@@ -22,6 +23,7 @@ export function useLivePose(
   onSample: (sample: { analysis: FrameAnalysis; sampledAt: number } | null) => void,
 ) {
   const [result, setResult] = useState<LiveAnalysis>({ phase: "loading" });
+  const [faceFailed, setFaceFailed] = useState(false);
   const analyze = useRef<(frame: HTMLCanvasElement) => FrameAnalysis | undefined>(null);
   const reportSample = useEffectEvent(onSample);
 
@@ -34,6 +36,9 @@ export function useLivePose(
     let imageFaceModel: FaceLandmarker | undefined;
     let cropContext: CanvasRenderingContext2D | null = null;
     let disposed = false;
+    let faceRetry: ReturnType<typeof setTimeout> | undefined;
+    let waitingToOpenFace = false;
+    const recovery = createFaceModelRecovery();
     let animation = 0;
     let frameCallback: number | undefined;
     const observesFrames = typeof video.requestVideoFrameCallback === "function";
@@ -43,55 +48,103 @@ export function useLivePose(
     let poseTimestamp = -Infinity;
     let faceTimestamp = -Infinity;
     let hasLiveSample = false;
-    let bodyCheck: { pose?: PoseData; count: number; at: number } | undefined;
-    let faceCheck: { result: ReturnType<typeof detectFaceForFrame>; at: number } | undefined;
+    let bodyCheck: { pose?: PoseData; count: number; sourceAt: number; startedAt: number } | undefined;
+    let faceCheck: { result: ReturnType<typeof detectFaceForFrame>; startedAt: number; sourceAt: number } | undefined;
+    let geometry: PoseData["frame"] | undefined;
+
+    function closeFace() {
+      faceCheck = undefined;
+      faceModel?.close();
+      faceModel = undefined;
+    }
+
+    function retryFace() {
+      closeFace();
+      const delay = recovery.retryDelay();
+      if (delay === undefined) setFaceFailed(true);
+      else {
+        waitingToOpenFace = true;
+        if (!document.hidden && !paused) faceRetry = setTimeout(openFace, delay);
+      }
+    }
+
+    function openFace() {
+      faceRetry = undefined;
+      if (disposed || !poseModel || paused || document.hidden) {
+        waitingToOpenFace = !!poseModel;
+        return;
+      }
+      waitingToOpenFace = false;
+      if (analyzeBody && !imageFaceModel) {
+        void getImageFaceLandmarker().then(opened => {
+          if (!disposed && poseModel) imageFaceModel = opened;
+        }).catch(() => {});
+      }
+      void createFaceLandmarker("VIDEO").then(opened => {
+        if (disposed || !poseModel) opened.close();
+        else faceModel = opened;
+      }).catch(() => {
+        if (!disposed && poseModel) retryFace();
+      });
+    }
 
     function readFrame(source: HTMLVideoElement | HTMLCanvasElement, frame: PoseData["frame"], now: number, final: boolean) {
       if (!poseModel) return {};
-      if (final || analyzeBody || !bodyCheck || now - bodyCheck.at >= adaptiveCapturePolicy.subjectCheckIntervalMs) {
-        poseTimestamp = Math.max(now, poseTimestamp + 1);
+      if (geometry && (geometry.width !== frame.width || geometry.height !== frame.height)) {
+        clearAnalysis();
+      }
+      geometry = frame;
+      if (final || analyzeBody || !bodyCheck || now - bodyCheck.sourceAt >= adaptiveCapturePolicy.subjectCheckIntervalMs) {
+        const startedAt = performance.now();
+        poseTimestamp = Math.max(startedAt, poseTimestamp + 1);
         const result = poseModel.detectForVideo(source, poseTimestamp);
         const count = result.landmarks.length;
         bodyCheck = {
-          count, at: now,
+          count, sourceAt: now, startedAt,
           pose: count === 1 ? { frame, landmarks: result.landmarks[0], worldLandmarks: result.worldLandmarks[0] } : undefined,
         };
       }
-      // Do not combine observations across stream geometry changes.
-      if (bodyCheck.pose && (bodyCheck.pose.frame.width !== frame.width || bodyCheck.pose.frame.height !== frame.height)) return {};
       if (bodyCheck.count > 1) {
         faceCheck = undefined;
-        return { multipleSubjects: true };
+        return { multipleSubjects: true, poseSampledAt: bodyCheck.startedAt };
       }
 
       const pose = bodyCheck.pose;
-      if (faceModel && (final || !faceCheck || now - faceCheck.at >= adaptiveCapturePolicy.faceIntervalMs)) {
+      if (faceModel && (final || !faceCheck || now - faceCheck.sourceAt >= adaptiveCapturePolicy.faceIntervalMs ||
+        (bodyCheck.sourceAt === now && !analyzeBody))) {
         const faceStartedAt = performance.now();
         faceTimestamp = Math.max(faceStartedAt, faceTimestamp + 1);
         try {
           faceCheck = {
-            at: faceStartedAt,
+            startedAt: faceStartedAt, sourceAt: now,
             result: detectFaceForFrame(faceModel, source, frame, analyzeBody ? pose : undefined, faceTimestamp, imageFaceModel, cropContext),
           };
-        } catch {
-          faceCheck = undefined;
-          faceModel.close();
-          faceModel = undefined;
-          if (!analyzeBody) throw new Error("Face inference failed");
+          recovery.inferred();
+        } catch (error) {
+          if (error instanceof FaceCropInferenceError && imageFaceModel) {
+            releaseFailedImageFaceLandmarker(imageFaceModel);
+            imageFaceModel = undefined;
+          }
+          retryFace();
         }
       }
-      const evaluatedAt = performance.now();
-      const fresh = evaluatedAt - bodyCheck.at < adaptiveCapturePolicy.maxSampleGapMs;
-      if (!fresh) return {};
-      const observation = faceCheck && evaluatedAt - faceCheck.at < adaptiveCapturePolicy.faceMaxAgeMs ? faceCheck : undefined;
-      if (observation && observation.result.count > 1) return { multipleSubjects: true };
-      const face = observation?.result.sample;
-      const association = face ? faceBodyAssociation(face, pose) : "unconfirmed";
-      if (association === "different") return { multipleSubjects: true };
+      const face = faceCheck?.result.sample;
+      const status = frameSubjectStatus({
+        pose: bodyCheck,
+        face: faceCheck && { sourceAt: faceCheck.sourceAt, startedAt: faceCheck.startedAt, count: faceCheck.result.count },
+        evaluatedAt: performance.now(),
+        maxPoseAge: adaptiveCapturePolicy.maxSampleGapMs,
+        maxFaceAge: adaptiveCapturePolicy.faceMaxAgeMs,
+        requireBody: analyzeBody,
+        association: face ? faceBodyAssociation(face, pose) : "unconfirmed",
+      });
+      if (status === "expired") return {};
+      if (status === "multiple") return { multipleSubjects: true };
       return {
         pose: analyzeBody ? pose : undefined,
-        face: analyzeBody && association !== "matched" ? undefined : face,
-        faceSampledAt: observation?.at,
+        poseSampledAt: bodyCheck.startedAt,
+        face: status === "paired" ? face : undefined,
+        faceSampledAt: status === "paired" && face ? faceCheck?.startedAt : undefined,
       };
     }
 
@@ -99,8 +152,8 @@ export function useLivePose(
       stopSampling();
       poseModel?.close();
       poseModel = undefined;
-      faceModel?.close();
-      faceModel = undefined;
+      clearTimeout(faceRetry);
+      closeFace();
       setResult({ phase: "error" });
       reportSample(null);
     }
@@ -111,6 +164,10 @@ export function useLivePose(
         return readFrame(frame, { width: frame.width, height: frame.height }, performance.now(), true);
       } catch {
         fail();
+      } finally {
+        // Frozen-frame inference must never be reused as a live observation.
+        bodyCheck = undefined;
+        faceCheck = undefined;
       }
     };
 
@@ -145,7 +202,7 @@ export function useLivePose(
     }
 
     function startSampling() {
-      if (paused || document.hidden || !poseModel || (!analyzeBody && !faceModel)) return;
+      if (paused || document.hidden || !poseModel) return;
       if (observesFrames) watchVideoFrames();
       animation = requestAnimationFrame(tick);
     }
@@ -169,11 +226,17 @@ export function useLivePose(
 
     function onVisibilityChange() {
       stopSampling();
-      if (document.hidden) clearAnalysis();
-      else startSampling();
+      if (document.hidden) {
+        clearTimeout(faceRetry);
+        clearAnalysis();
+      } else {
+        if (waitingToOpenFace) openFace();
+        startSampling();
+      }
     }
 
     function onPageHide() {
+      clearTimeout(faceRetry);
       stopSampling();
       clearAnalysis();
     }
@@ -182,22 +245,14 @@ export function useLivePose(
     document.addEventListener("visibilitychange", onVisibilityChange);
     video.addEventListener("pause", clearAnalysis);
     video.addEventListener("ended", clearAnalysis);
-    void createPoseLandmarker("VIDEO", analyzeFace ? 2 : 1).then(opened => {
+    void createPoseLandmarker("VIDEO", 2).then(opened => {
       if (disposed) return opened.close();
       poseModel = opened;
-      if (analyzeBody) startSampling();
+      setFaceFailed(false);
+      startSampling();
       if (!analyzeFace) return;
-      if (analyzeBody) {
-        cropContext = createFaceContext();
-        void getImageFaceLandmarker().then(openedImage => { if (!disposed) imageFaceModel = openedImage; }).catch(() => {});
-      }
-      return createFaceLandmarker("VIDEO").then(openedFace => {
-        if (disposed || !poseModel) return openedFace.close();
-        faceModel = openedFace;
-        if (!analyzeBody) startSampling();
-      }).catch(() => {
-        if (!disposed && !analyzeBody) setResult({ phase: "error" });
-      });
+      if (analyzeBody) cropContext = createFaceContext();
+      openFace();
     }).catch(() => {
       if (!disposed) setResult({ phase: "error" });
     });
@@ -209,10 +264,11 @@ export function useLivePose(
       video.removeEventListener("pause", clearAnalysis);
       video.removeEventListener("ended", clearAnalysis);
       stopSampling();
+      clearTimeout(faceRetry);
       poseModel?.close();
-      faceModel?.close();
+      closeFace();
     };
   }, [videoRef, analyzeBody, analyzeFace, paused]);
 
-  return { result, analyze };
+  return { result, analyze, faceFailed };
 }

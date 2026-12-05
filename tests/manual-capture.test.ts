@@ -203,7 +203,7 @@ describe("review diagnosis", () => {
   it("keeps unavailable results distinct from a mismatch", () => {
     expect(diagnoseCapture({
       ...snapshot, status: "unavailable", pose: { status: "unavailable" }, composition: { status: "unavailable" },
-    })).toEqual({ pose: "분석 불가", composition: "분석 불가", tip: undefined });
+    })).toEqual({ pose: "분석 불가", composition: "분석 불가", tip: expect.stringContaining("비교할 부위") });
   });
 });
 

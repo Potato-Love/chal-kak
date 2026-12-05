@@ -9,6 +9,9 @@ export const matchPolicy = {
   segmentDegrees: 10,
   depthSegmentDegrees: 24,
   torsoDirectionDegrees: 18,
+  bodyLeanDegrees: 7,
+  shoulderTiltDegrees: 8,
+  depthJointDegrees: 18,
   headDirectionRatio: 0.20,
   headTiltDegrees: 15,
   faceYawRatio: 0.06,
@@ -57,6 +60,8 @@ export function requiredMatchStatus(
 
 export const referenceCoveragePolicy = {
   inset: 0.01,
+  minSegmentPixels: 2,
+  minSegmentRatio: 0.005,
   singleLimbConfidence: 0.50,
   singleLimbSegmentRatio: 0.03,
   singleLimbTotalRatio: 0.12,
@@ -72,3 +77,19 @@ export function singleLimbLandmark(point: Landmark | undefined): point is Landma
   const min = referenceCoveragePolicy.singleLimbConfidence;
   return usableLandmark(point, min) && (point.visibility ?? 0) >= min && (point.presence === undefined || point.presence >= min);
 }
+
+/** Shared geometric floor for registered and live projected joint and segment directions. */
+export function validProjectedSegment(length: number, shortSide: number) {
+  const { minSegmentPixels, minSegmentRatio } = referenceCoveragePolicy;
+  return Number.isFinite(length) && shortSide > 0 && length >= Math.max(minSegmentPixels, shortSide * minSegmentRatio);
+}
+
+/** Initial advisory thresholds in torso-length units unless otherwise noted. */
+export const depthGuidePolicy = {
+  minConfidence: 0.65,
+  minDepthDelta: 0.22,
+  minSegmentDelta: 0.10,
+  maxYawDeltaDegrees: 12,
+  maxCurrentDrift: 0.075,
+  settleMs: 650,
+} as const;

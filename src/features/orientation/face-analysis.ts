@@ -11,6 +11,9 @@ export const faceAnalysisPolicy = {
   minFaceWidthPx: 28,
   minFaceHeightPx: 32,
   minEyeStateSpanPx: 35,
+  minEyeCornerRatio: 0.12,
+  maxObservableYawProxy: 0.50,
+  minPitchAnchorFraction: 0.10,
   openBlinkMax: 0.35,
   closedBlinkMin: 0.66,
 } as const;
@@ -91,13 +94,18 @@ export function readFaceSample(
   let pitchProxy: number | undefined;
   if (inView(nose) && inView(leftCheek) && inView(rightCheek)) {
     const faceWidth = across(rightCheek, leftCheek);
-    if (faceWidth >= faceAnalysisPolicy.minFaceWidthPx) {
-      yawProxy = (across(nose, leftCheek) + across(nose, rightCheek)) / (2 * faceWidth);
-    }
+    const offset = (across(nose, leftCheek) + across(nose, rightCheek)) / (2 * faceWidth);
+    // A nose beyond the visible cheek span provides no stable frontal-width denominator.
+    if (faceWidth >= faceAnalysisPolicy.minFaceWidthPx &&
+        Math.abs(offset) <= faceAnalysisPolicy.maxObservableYawProxy) yawProxy = offset;
   }
   if (inView(nose) && inView(forehead) && inView(chin)) {
     const faceHeight = down(chin, forehead);
-    if (faceHeight >= faceAnalysisPolicy.minFaceHeightPx) {
+    const anchorMargin = faceHeight * faceAnalysisPolicy.minPitchAnchorFraction;
+    const eyesFromTop = (down(leftEye, forehead) + down(rightEye, forehead)) / 2;
+    const noseFromTop = down(nose, forehead);
+    if (faceHeight >= faceAnalysisPolicy.minFaceHeightPx &&
+        [eyesFromTop, noseFromTop].every(value => value >= anchorMargin && value <= faceHeight - anchorMargin)) {
       pitchProxy = (down(nose, leftEye) + down(nose, rightEye)) / (2 * faceHeight);
     }
   }
@@ -107,8 +115,12 @@ export function readFaceSample(
     ...(yawProxy === undefined ? {} : { yawProxy }),
     ...(pitchProxy === undefined ? {} : { pitchProxy }),
   };
-  const eyes = span >= faceAnalysisPolicy.minEyeStateSpanPx && inView(landmarks[133]) && inView(landmarks[362])
-    ? readFaceEyes(blendshapes) : "unknown";
+  const leftInner = landmarks[133];
+  const rightInner = landmarks[362];
+  const eyeMargin = span * faceAnalysisPolicy.minEyeCornerRatio;
+  const eyes = span >= faceAnalysisPolicy.minEyeStateSpanPx && inView(leftInner) && inView(rightInner) &&
+    across(leftInner, leftEye) >= eyeMargin && across(rightEye, rightInner) >= eyeMargin &&
+    across(rightInner, leftInner) >= eyeMargin ? readFaceEyes(blendshapes) : "unknown";
   return {
     direction, composition, eyes, frame, eyeSpan: span / Math.hypot(width, height),
     eyeLine: [targetPoint(leftEye), targetPoint(rightEye)],

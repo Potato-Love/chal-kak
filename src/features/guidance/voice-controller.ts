@@ -12,6 +12,7 @@ export interface VoiceCue {
   readonly text: string;
   readonly interrupt?: boolean;
   readonly repeat?: boolean;
+  readonly cancelOnWithdrawal?: boolean;
 }
 
 interface VoiceOutput {
@@ -22,7 +23,7 @@ interface VoiceOutput {
 
 export function createVoiceController(output: VoiceOutput, now = () => performance.now()) {
   let latest: VoiceCue | undefined;
-  let playing: object | undefined;
+  let playing: { cue: VoiceCue } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let lastStart = -Infinity;
@@ -49,7 +50,7 @@ export function createVoiceController(output: VoiceOutput, now = () => performan
       timer = setTimeout(pump, remaining);
       return;
     }
-    const token = {};
+    const token = { cue };
     playing = token;
     lastStart = now();
     for (const [key, at] of spoken) {
@@ -83,8 +84,9 @@ export function createVoiceController(output: VoiceOutput, now = () => performan
       latest = cue;
       if (oneShotKey !== cue?.key) oneShotKey = undefined;
       if (cue?.interrupt && previous?.key !== cue.key) cancel();
-      // Discard a false shutter promise as soon as the countdown is no longer active.
-      if (previous?.key === "capture:countdown" && cue?.key !== previous.key) cancel();
+      // Withdraw a stale movement instruction or a shutter promise immediately.
+      if (playing?.cue.key !== cue?.key &&
+          (playing?.cue.cancelOnWithdrawal || playing?.cue.key === "capture:countdown")) cancel();
       pump();
     },
     reset() {

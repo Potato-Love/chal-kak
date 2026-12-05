@@ -6,6 +6,8 @@ export interface PoseMeasurement {
   /** Shortest signed target-minus-current rotation for segments. */
   readonly deltaDegrees: number;
   readonly confidence: number;
+  /** Sign of the current image-plane sweep from the proximal to distal ray. */
+  readonly currentSweepDegrees?: number;
 }
 
 export interface SegmentMeasurement extends PoseMeasurement {

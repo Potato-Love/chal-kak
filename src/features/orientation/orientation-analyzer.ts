@@ -1,6 +1,7 @@
 import type { FaceDirection, PoseData } from "../../types/pose";
-import type { DirectionAssessment } from "../../types/capture-diagnostics";
+import { torsoAxes, type DirectionAssessment, type TorsoAxis, type TorsoMeasurement } from "../../types/capture-diagnostics";
 import type { MatchStatus } from "../../types/matching";
+import type { ReferenceScope } from "../../types/reference";
 import { worldJoint } from "../pose/body-local-3d-comparator";
 import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
 import { faceDirectionsMatch } from "./face-direction";
@@ -11,10 +12,96 @@ function torsoYaw(pose: PoseData) {
   const leftHip = worldJoint(pose, 23);
   const rightHip = worldJoint(pose, 24);
   if (!left || !right || !leftHip || !rightHip) return;
-  const x = (left[0] - right[0] + leftHip[0] - rightHip[0]) / 2;
-  const z = (left[2] - right[2] + leftHip[2] - rightHip[2]) / 2;
-  if (Math.hypot(x, z) < 0.08) return;
+  const sx = left[0] - right[0];
+  const sz = left[2] - right[2];
+  const hx = leftHip[0] - rightHip[0];
+  const hz = leftHip[2] - rightHip[2];
+  const shoulderWidth = Math.hypot(sx, sz);
+  const hipWidth = Math.hypot(hx, hz);
+  if (Math.min(shoulderWidth, hipWidth) < 0.08 || (sx * hx + sz * hz) / (shoulderWidth * hipWidth) < 0.5) return;
+  const x = (sx + hx) / 2;
+  const z = (sz + hz) / 2;
   return Math.atan2(z, x) * 180 / Math.PI;
+}
+
+const torsoJoints = [11, 12, 23, 24] as const;
+const degrees = 180 / Math.PI;
+
+function torsoImage(pose: PoseData, axis: "lean" | "shoulderTilt") {
+  const { landmarks, frame } = pose;
+  const [left, right, leftHip, rightHip] = torsoJoints.map(index => landmarks[index]);
+  const usable = (point: typeof left) => inFrame(point) && usableLandmark(point, 0.45);
+  if (!usable(left) || !usable(right)) return;
+  const minSpan = Math.max(4, Math.min(frame.width, frame.height) * 0.015);
+  if (axis === "shoulderTilt") {
+    const x = (left.x - right.x) * frame.width;
+    const y = (left.y - right.y) * frame.height;
+    if (Math.abs(x) < minSpan) return;
+    return {
+      angle: shortestDelta(Math.atan2(y, x) * degrees, 0, 180),
+      leftOnScreenRight: Math.abs(x) / Math.hypot(x, y) >= 0.25 ? x > 0 : undefined,
+    };
+  }
+  if (!usable(leftHip) || !usable(rightHip)) return;
+  const x = (left.x + right.x - leftHip.x - rightHip.x) * frame.width / 2;
+  const y = (leftHip.y + rightHip.y - left.y - right.y) * frame.height / 2;
+  if (y < minSpan) return;
+  return { angle: Math.atan2(x, y) * degrees };
+}
+
+function shortestDelta(target: number, current: number, period = 360) {
+  const half = period / 2;
+  return ((target - current + half) % period + period) % period - half;
+}
+
+function readTorso(pose: PoseData, axis: TorsoAxis) {
+  if (axis !== "yaw") return torsoImage(pose, axis);
+  const angle = torsoYaw(pose);
+  if (angle === undefined) return;
+  const side = Math.cos(angle / degrees);
+  return { angle, leftOnScreenRight: Math.abs(side) >= 0.35 ? side > 0 : undefined };
+}
+
+const torsoPolicy = {
+  yaw: { tolerance: matchPolicy.torsoDirectionDegrees, evidence: "world-shoulders-and-hips" },
+  lean: { tolerance: matchPolicy.bodyLeanDegrees, evidence: "image-torso-axis" },
+  shoulderTilt: { tolerance: matchPolicy.shoulderTiltDegrees, evidence: "image-shoulders" },
+} as const;
+
+const targetTorso = new WeakMap<PoseData, Map<ReferenceScope | undefined, ReturnType<typeof measureTargetTorso>>>();
+
+function measureTargetTorso(reference: PoseData, scope?: ReferenceScope) {
+  return torsoAxes.map(axis => {
+    const indices = axis === "shoulderTilt" ? torsoJoints.slice(0, 2) : torsoJoints;
+    const enabled = scope?.kind !== "single-limb" && (!scope || indices.every(index => scope.joints.includes(index)));
+    return enabled ? readTorso(reference, axis) : undefined;
+  });
+}
+
+export function compareTorso(reference: PoseData, current?: PoseData, scope?: ReferenceScope) {
+  let targets = targetTorso.get(reference);
+  if (!targets) {
+    targets = new Map();
+    targetTorso.set(reference, targets);
+  }
+  let target = targets.get(scope);
+  if (!target) {
+    target = measureTargetTorso(reference, scope);
+    targets.set(scope, target);
+  }
+  return Object.fromEntries(torsoAxes.map((axis, index): [TorsoAxis, TorsoMeasurement] => {
+    const policy = torsoPolicy[axis];
+    const expected = target[index]?.angle;
+    if (expected === undefined) return [axis, { ...policy, status: "excluded" }];
+    const actual = current && readTorso(current, axis);
+    if (!actual) return [axis, { ...policy, target: expected, status: "unavailable" }];
+    const error = shortestDelta(expected, actual.angle, axis === "shoulderTilt" ? 180 : 360);
+    return [axis, {
+      ...policy, target: expected, current: actual.angle, error,
+      leftOnScreenRight: actual.leftOnScreenRight,
+      status: Math.abs(error) <= policy.tolerance ? "matched" : "not-matched",
+    }];
+  })) as Record<TorsoAxis, TorsoMeasurement>;
 }
 
 function head(pose: PoseData) {
@@ -36,29 +123,31 @@ function head(pose: PoseData) {
 }
 
 function angleDelta(left: number, right: number) {
-  return Math.abs(((left - right + 540) % 360) - 180);
+  return Math.abs(shortestDelta(left, right));
 }
 
 export function compareOrientation(
   reference: PoseData,
   current?: PoseData,
   faces?: { reference?: FaceDirection; current?: FaceDirection },
+  scope?: ReferenceScope,
 ): DirectionAssessment {
-  if (!current) return { torso: "unavailable", head: "unavailable" };
-  const expectedYaw = torsoYaw(reference);
-  const actualYaw = torsoYaw(current);
-  const torso: MatchStatus = expectedYaw === undefined || actualYaw === undefined
-    ? "unavailable" : angleDelta(expectedYaw, actualYaw) <= matchPolicy.torsoDirectionDegrees ? "matched" : "not-matched";
+  const measurements = compareTorso(reference, current, scope);
+  const statuses = Object.values(measurements).map(axis => axis.status);
+  const torso: MatchStatus = statuses.includes("not-matched") ? "not-matched" :
+    statuses.includes("matched") ? "matched" : "unavailable";
+  const result = { torso, torsoAxes: measurements };
+  if (!current || scope?.kind === "single-limb") return { ...result, head: "unavailable" };
   if (faces?.reference && faces.current) {
     const matched = faceDirectionsMatch(faces.reference, faces.current);
-    return { torso, head: matched ? "matched" : "not-matched" };
+    return { ...result, head: matched ? "matched" : "not-matched" };
   }
   const expectedHead = head(reference);
   const actualHead = head(current);
   const headMatch: MatchStatus = !expectedHead || !actualHead ? "unavailable" :
     Math.abs(expectedHead.yawProxy - actualHead.yawProxy) <= matchPolicy.headDirectionRatio &&
     angleDelta(expectedHead.tilt, actualHead.tilt) <= matchPolicy.headTiltDegrees ? "matched" : "not-matched";
-  return { torso, head: headMatch };
+  return { ...result, head: headMatch };
 }
 
 

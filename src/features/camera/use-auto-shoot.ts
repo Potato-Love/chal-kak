@@ -41,7 +41,7 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
     }, 1_800);
   }
 
-  function observe(pose: T | undefined, sampledAt: number) {
+  function observe(pose: T | undefined, sampledAt: number, eyeCorrection = false) {
     if (!enabled || document.hidden) return;
     clearTimeout(expiry.current);
     const fresh = performance.now() - sampledAt < autoShootPolicy.maxSampleGapMs;
@@ -51,7 +51,11 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
     progress.current = next.window;
     inCountdown.current = next.countdown !== null;
     setCountdown(next.countdown);
-    if (abandoned) announceCancellation();
+    if (eyeCorrection) {
+      clearTimeout(notice.current);
+      notice.current = undefined;
+      setFeedback(undefined);
+    } else if (abandoned) announceCancellation();
     else if (next.countdown !== null) {
       clearTimeout(notice.current);
       notice.current = undefined;

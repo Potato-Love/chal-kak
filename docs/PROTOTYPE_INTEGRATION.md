@@ -114,3 +114,16 @@
 `orientation_quality_v4_6.js`의 얼굴 Yaw 비율과 눈 선의 Roll 계산, `app.js`의 별도 얼굴 추론 주기를 참고했다. 현 구현은 픽셀 종횡비를 반영하고 Roll을 분리한 기하에서 Yaw와 Pitch 비율을 계산한다. 프로토타입의 행렬 Pitch는 이번 구현에 포함하지 않았다. 얼굴 방향의 필수 축을 읽지 못하면 보류하며 Pose 추정으로 대신하지 않는다.
 
 Face Landmarker의 독립 검출을 이미지 분석과 실시간·고정 프레임 분석에 사용한다. 신체가 있는 경우 작은 얼굴 검출을 돕는 Pose 기반 영역과 피사체 대응 검증을 사용한다. Blendshape는 좌우 각각을 읽어 양쪽 눈 목표만 비교한다. Face-only는 기존 두 모드, One Cue, Auto Shoot, Review 흐름을 공유한다. 구현의 초기 허용치와 셔터 계약은 [아키텍처](ARCHITECTURE.md#83-match-policy와-orientation-quality)를 참조한다.
+
+## 얼굴 변환 행렬 비교 실험
+
+`scripts/compare-face-orientation.ts`는 로컬 Chromium에서 프로젝트의 MediaPipe 모델과 기존 특징점 계산을 비교한다. `CHALKAK_VALIDATION_CHROMIUM_PATH`를 지정하고 `npx --no-install vite-node scripts/compare-face-orientation.ts <이미지 경로>`로 실행한다. 원본, 화면 회전 ±15°, 좌우 반전, 절반 크기, 192px 얼굴 크롭과 가림을 검사한다. 각 변형에는 준비 실행 후 다섯 번의 추론 시간을 기록한다.
+
+- 프로토타입은 행 우선 배열을 가정하고 `Rz·Ry·Rx`의 X/Y/Z 결과를 Roll/Pitch/Yaw 순으로 이름 붙였다. 현재 실험은 동차 행과 이동 성분의 위치로 배열을 판별하고, 카메라 X/Y/Z 회전을 Pitch/Yaw/Roll로 구분한다. 캔버스의 화면 Y 방향과 모델 카메라 Y 방향은 반대다. [MediaPipe 좌표계](https://developers.googleblog.com/mediapipe-3d-face-transform/) · [Web SDK 구현](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/tasks/web/vision/face_landmarker/face_landmarker.ts)
+- 데스크톱 Chromium과 MediaPipe 공개 인물 사진에서 7개 변형 중 6개가 검출됐고 모두 열 우선 배열이었다. 원본 대비 화면 +15°에서 기존 Roll은 +15.45°, 행렬 Roll은 −15.22° 움직였다. −15°에서 각각 −15.08°, +15.45°였다. 좌우 반전에서는 두 방식의 Yaw와 Roll 부호가 반전됐다. 절반 크기에서는 얼굴을 검출하지 못했다. 192px 크롭에서는 원본 대비 행렬 Pitch가 약 5.29° 바뀌었다. [MediaPipe 공개 테스트 사진](https://storage.googleapis.com/mediapipe-assets/portrait.jpg)
+- 검출 변형의 추론 중앙값은 행렬 비활성 13.0ms, 활성 13.3ms였다. 같은 사진에서 반복한 데스크톱 측정이다. 프로젝트 전신 연습 사진 네 장은 전체 프레임 단독 얼굴 추론에서는 얼굴을 검출하지 못했고 신체 레퍼런스로 유효했다. 실제 고개 회전 정답, 여러 얼굴형, 동영상 추적 정확도와 모바일 성능은 미검증 상태다.
+- 운영은 기존 특징점의 비율 기반 Yaw/Pitch와 눈 기준선 Roll을 유지한다. 두 결과의 단위가 다르며, 행렬 분석을 도입하려면 보정된 실제 회전과 전체 프레임·얼굴 크롭·동영상 간 안정성을 비교해야 한다. 기존 서버 샌드박스의 모델 및 분석 자산에는 변경이 없다. 서버와 클라이언트의 공유 유효성 코드 변경은 앱 재배포로 반영한다.
+
+## 능동적 촬영 가이드
+
+기존 2D·얼굴 특징점 오차와 같은 프레임의 World Landmark로 실시간 보정 후보를 만든다. 실시간 깊이 안내는 몸통 방향·가시성과 인접 세그먼트의 깊이 변화까지 확인한 부위에 적용한다. 전신과 몸통 기준을 확보한 부분 신체에서 사용할 수 있으며 단일 팔다리는 2D 움직임을 안내한다. 깊이 결과는 자동 촬영 판정을 변경하지 않는다. [아키텍처](ARCHITECTURE.md#84-guidance-engine과-one-cue)

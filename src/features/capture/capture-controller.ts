@@ -3,9 +3,11 @@ import type { PoseData } from "../../types/pose";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { estimateCaptureFace } from "../../lib/mediapipe/capture-face";
 import { guideFrame, poseInOutputFrame } from "../composition/composition-matcher";
-import { adaptiveCapturePolicy, evaluateAdaptiveMatch, stableAdaptiveFrame } from "../guidance/adaptive-match";
+import { adaptiveCapturePolicy, evaluateAdaptiveMatch, faceCompositionDistance, stableAdaptiveFrame } from "../guidance/adaptive-match";
+import { bodyCompositionDistance } from "../guidance/guidance-engine";
+import { faceDirectionsMatch } from "../orientation/face-direction";
 import { compareOrientation } from "../orientation/orientation-analyzer";
-import { compareBodyLocal3D } from "../pose/body-local-3d-comparator";
+import { analyzeBody3D } from "../pose/body-local-3d-comparator";
 import { estimateCaptureSharpness } from "./sharpness";
 
 const jpegQuality = 0.95;
@@ -98,7 +100,7 @@ export async function capturePhoto({
     frameContext.drawImage(video, 0, 0);
     analysis = analyzeFrame ? analyzeFrame(frame) : { pose: analyze(frame) };
     match = evaluateAdaptiveMatch(selection, analysis);
-    if (signal.aborted || (automatic && document.hidden)) return;
+    if (signal.aborted || (automatic && (document.hidden || analysis?.multipleSubjects))) return;
     if (acceptFrame && !acceptFrame(match, analysis?.pose)) return;
     if (acceptAnalysis && !acceptAnalysis(match, analysis)) return;
     if (automatic && performance.now() - startedAt >= adaptiveCapturePolicy.maxSampleGapMs) return;
@@ -137,6 +139,13 @@ export async function capturePhoto({
     cropWidth, cropHeight, 0, 0, output.width, output.height,
   );
 
+  const visiblePose = poseInOutputFrame(pose);
+  const direction = reference.kind === "face-only"
+    ? { torso: "unavailable" as const, head: "unavailable" as const }
+    : compareOrientation(reference.pose, visiblePose, undefined, reference.scope);
+  const sizeDelta = mode === "full-composition" && match.composition === "not-matched"
+    ? match.body ? bodyCompositionDistance(match.body, direction) : faceCompositionDistance(match)
+    : undefined;
   const snapshot: MatchSnapshot = structuredClone({
     referenceId: reference.id,
     mode,
@@ -150,19 +159,18 @@ export async function capturePhoto({
         matched: poseAssessment.result.matched,
         jointErrors: poseAssessment.result.jointErrors,
         segmentErrors: poseAssessment.result.segmentErrors,
+        measurements: poseAssessment.result.measurements,
       },
     } : poseAssessment,
     composition: mode === "full-composition" ? compositionAssessment : undefined,
+    framing: mode === "full-composition" ? { targetBounds: match.targetBounds, currentBounds: match.currentBounds, sizeDelta } : undefined,
     face: reference.face ? {
       kind: reference.kind ?? "hybrid", settings: match.settings, axes: match.axes,
       direction: match.faceDirection, eyes: match.eyes, targetEyes: match.targetEyes, currentEyes: match.currentEyes,
     } : undefined,
   });
   const sharpness = estimateCaptureSharpness(output, match.currentBounds, mirror);
-  const visiblePose = poseInOutputFrame(pose);
-  const bodyLocal3D = visiblePose
-    ? compareBodyLocal3D(reference.pose, visiblePose, reference.scope?.joints)
-    : "unavailable";
+  const spatial = reference.kind === "face-only" ? undefined : analyzeBody3D(reference.pose, visiblePose, reference.scope);
   const [photo, face] = await Promise.all([
     encodeJpeg(output),
     reference.face
@@ -171,6 +179,10 @@ export async function capturePhoto({
       : estimateCaptureFace(frame, visiblePose, !!reference.faceDirection, signal),
   ]);
   if (signal.aborted) return;
-  const direction = compareOrientation(reference.pose, visiblePose, { reference: reference.faceDirection, current: face.direction });
-  return { photo, snapshot: { ...snapshot, diagnostics: { ...direction, bodyLocal3D, eyes: face.eyes, sharpness } } };
+  const faceMatched = reference.scope?.kind !== "single-limb" && reference.faceDirection && face.direction
+    ? faceDirectionsMatch(reference.faceDirection, face.direction) : undefined;
+  const head = faceMatched === undefined ? direction.head : faceMatched ? "matched" : "not-matched";
+  return { photo, snapshot: { ...snapshot, diagnostics: {
+    ...direction, head, bodyLocal3D: spatial?.status ?? "unavailable", spatial, eyes: face.eyes, sharpness,
+  } } };
 }

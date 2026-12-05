@@ -50,6 +50,20 @@ describe("independent face analysis", () => {
     expect(readFaceSample(landmarks, [], frame)?.direction).toEqual({ rollDegrees: 0 });
   });
 
+  it("withholds a separated eye or cheek measurement without discarding the remaining axes", () => {
+    const landmarks = face();
+    landmarks[234] = { x: 0.50, y: 0.42 };
+    landmarks[454] = { x: 0.53, y: 0.42 };
+    landmarks[338] = { x: 0.61, y: 0.30 };
+    landmarks[109] = { x: 0.39, y: 0.30 };
+    landmarks[133] = { x: 0.402, y: 0.36 };
+    const sample = readFaceSample(landmarks, blinks(0.9, 0.9), frame)!;
+    expect(sample.direction).not.toHaveProperty("yawProxy");
+    expect(sample.direction.pitchProxy).toBeDefined();
+    expect(sample.direction.rollDegrees).toBe(0);
+    expect(sample.eyes).toBe("unknown");
+  });
+
   it("preserves roll when on-screen axes are rotated in a non-square sensor", () => {
     const landmarks = face().map(point => ({
       x: 0.5 - (point.y - 0.4) * frame.height / frame.width,

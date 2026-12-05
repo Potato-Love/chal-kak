@@ -125,7 +125,7 @@ export default function ReviewPage() {
 }
 const faceStatusLabels = {
   matched: "일치",
-  "not-matched": "불일치",
+  "not-matched": "보정 필요",
   unavailable: "분석 불가",
   excluded: "비교 대상 아님",
   disabled: "비교 해제됨",

@@ -1,7 +1,7 @@
 import type { Landmark, PoseData } from "../../types/pose";
 import type { ReferenceData, ReferenceScope } from "../../types/reference";
 import { hasClippedHeadOrFeet, subjectComposition } from "../composition/composition-matcher";
-import { bodyJointVisibility, inFrame, referenceCoveragePolicy, singleLimbLandmark, usableLandmark } from "../matching/match-policy";
+import { bodyJointVisibility, inFrame, referenceCoveragePolicy, singleLimbLandmark, usableLandmark, validProjectedSegment } from "../matching/match-policy";
 import { poseAngles, poseSegments } from "../pose/pose-matcher";
 
 const messages = {
@@ -43,7 +43,7 @@ export function validateReference(
     (landmarks[a].y - landmarks[b].y) * frame.height,
   ) / shortSide;
   const validEdge = (a: keyof typeof bodyJointVisibility, b: keyof typeof bodyJointVisibility) =>
-    eligible(a) && eligible(b) && lengthRatio(a, b) >= 0.005;
+    eligible(a) && eligible(b) && validProjectedSegment(lengthRatio(a, b) * shortSide, shortSide);
 
   const angles = poseAngles.filter(([, a, b, c]) => validEdge(a, b) && validEdge(b, c));
   const segments = poseSegments.filter(([, a, b]) => validEdge(a, b));

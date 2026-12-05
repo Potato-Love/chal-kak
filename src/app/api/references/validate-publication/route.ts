@@ -91,7 +91,7 @@ export async function POST(request: Request) {
     const frame = { width, height };
     const count = faceLandmarks.length;
     const sample = count === 1 ? readFaceSample(faceLandmarks[0], faceBlendshapes[0], frame) : undefined;
-    const result = validateAdaptiveReference(original.id, "publication-adaptive-1", frame, landmarks, worldLandmarks, { count, sample });
+    const result = validateAdaptiveReference(original.id, "publication-adaptive-2", frame, landmarks, worldLandmarks, { count, sample });
     if (!result.ok) return reply(422, result.reason, result.message);
 
     const { data: current, error: recheckError } = await bucket.info(path);

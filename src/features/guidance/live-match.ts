@@ -56,6 +56,7 @@ export function evaluateLiveMatch(reference: ReferenceData, current: PoseData | 
     : targetPoints;
 
   return {
+    targetPoints, currentPoints,
     pose, composition, poseAssessment, compositionAssessment, points, targetBounds, currentBounds, clippedHeadOrFeet,
     status, scope, missing, clipped,
     autoShootMatch: status === "matched" && (!!scope || !!currentBounds) && !clippedHeadOrFeet,
