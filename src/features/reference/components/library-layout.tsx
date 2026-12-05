@@ -14,7 +14,7 @@ export function LibraryLayout({ children }: { children: ReactNode }) {
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-white text-neutral-950 scheme-light">
       <header className={`mx-auto w-full max-w-lg shrink-0 ${showSignIn
-        ? "px-[13%] pt-[max(clamp(2rem,16dvh,9rem),env(safe-area-inset-top))] pb-4 sm:px-16"
+        ? "px-[13%] pt-[max(clamp(2rem,16dvh,9rem),env(safe-area-inset-top))] pb-4 sm:px-16 [&_[data-logo]]:relative [&_[data-logo]]:left-[10px] [&_[data-logo]]:-top-[10px]"
         : "px-[7.5%] pt-[max(0.75rem,env(safe-area-inset-top))] pb-2.5 sm:px-9"}`}>
         <Logo />
       </header>
