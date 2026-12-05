@@ -62,3 +62,63 @@ describe("automatic shutter", () => {
     expect(isPoseStable(before, { ...before, frame: { width: 400, height: 600 } })).toBe(false);
   });
 });
+
+describe("temporary wobble", () => {
+  it("compensates small coherent translation without excusing local movement or large drift", () => {
+    expect(isPoseStable(pose(), pose(0.009))).toBe(false);
+    expect(isPoseStable(pose(), pose(0.009), undefined, undefined, true)).toBe(true);
+    expect(isPoseStable(pose(), pose(0.035), undefined, undefined, true)).toBe(false);
+    const shiftedWrist = { ...pose(0.009), landmarks: pose(0.009).landmarks.map((point, index) =>
+      index === 15 ? { ...point, x: point.x + 0.05 } : point) };
+    expect(isPoseStable(pose(), shiftedWrist, undefined, undefined, true)).toBe(false);
+  });
+
+  it("freezes the countdown for a short outlier and excludes the invalid time", () => {
+    let step = feed(2_900);
+    const stable = () => true;
+    step = advanceAutoShoot(step.window, pose(), 3_000, stable, "near");
+    expect(step).toMatchObject({ countdown: 1, shouldCapture: false });
+    step = advanceAutoShoot(step.window, pose(), 3_200, stable);
+    expect(step).toMatchObject({ countdown: 1, shouldCapture: false });
+    expect(advanceAutoShoot(step.window, pose(), 3_300, stable).shouldCapture).toBe(true);
+  });
+
+  it("does not open a hold on near-only samples, and resets a long outlier or missing evidence", () => {
+    const stable = () => true;
+    expect(advanceAutoShoot(null, pose(), 0, stable, "near").window).toBeNull();
+    const paused = advanceAutoShoot(feed(1_900).window, pose(), 2_000, stable, "near");
+    expect(advanceAutoShoot(paused.window, pose(), 2_100, stable, "analysis")).toMatchObject({ window: null, reason: "analysis" });
+    expect(advanceAutoShoot(paused.window, pose(), 2_250, stable)).toMatchObject({
+      countdown: null, reason: "alignment", window: { startedAt: 2_250 },
+    });
+  });
+
+  it("starts one countdown on a repeated translation fixture that previously restarted", () => {
+    function replay(compensate: boolean) {
+      const stable = (before: PoseData, after: PoseData, multiplier = 1) =>
+        isPoseStable(before, after, undefined, undefined, compensate, compensate ? multiplier : 1);
+      let step = advanceAutoShoot(null, pose(), 0, stable);
+      let entries = 0;
+      for (let t = 100; t <= 6_000; t += 100) {
+        const offset = t >= 1_300 && t <= 2_500 && t % 200 === 100 ? 0.009 : 0;
+        const next = advanceAutoShoot(step.window, pose(offset), t, stable);
+        if (next.countdown !== null && step.countdown === null) entries++;
+        if (next.shouldCapture) return { at: t, entries };
+        step = next;
+      }
+      return { at: Infinity, entries };
+    }
+    expect(replay(false)).toEqual({ at: 5_600, entries: 2 });
+    expect(replay(true)).toEqual({ at: 3_000, entries: 1 });
+  });
+
+  it("allows a small local-motion outlier but resets if instability accumulates from the anchor", () => {
+    const stable = (a: number, b: number, factor = 1) => Math.abs(a - b) <= factor;
+    let step = advanceAutoShoot<number>(null, 0, 0, stable);
+    step = advanceAutoShoot(step.window, 0.5, 300, stable);
+    step = advanceAutoShoot(step.window, 1.1, 400, stable);
+    expect(step.window?.pause?.reason).toBe("movement");
+    step = advanceAutoShoot(step.window, 1.21, 500, stable);
+    expect(step).toMatchObject({ reason: "movement", window: { startedAt: 500 } });
+  });
+});

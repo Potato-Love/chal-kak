@@ -226,3 +226,19 @@ describe("actionable guidance from 2D measurements", () => {
     expect(buildGuidanceCandidates(frame(high))[0]).toMatchObject({ actor: "photographer", key: "composition:camera-up" });
   });
 });
+
+it("offers a measured torso correction when generic framing alone cannot explain a box mismatch", () => {
+  const pose = sample();
+  const compound = { ...pose, landmarks: pose.landmarks.map(joint => ({
+    ...joint, x: 0.508 + (joint.x - 0.5) * 1.25,
+  })) };
+  const input = frame(compound);
+  const yaw = { status: "not-matched", target: 0, current: 30, error: -30, tolerance: 18,
+    leftOnScreenRight: true, evidence: "world-shoulders-and-hips" } as const;
+  const lean = { status: "unavailable", tolerance: 7, evidence: "image-torso-axis" } as const;
+  const shoulderTilt = { status: "unavailable", tolerance: 8, evidence: "image-shoulders" } as const;
+  expect(buildGuidanceCandidates({
+    ...input, orientation: { ...input.orientation, torsoAxes: { yaw, lean, shoulderTilt } },
+  })[0]).toMatchObject({ advisory: true, visual: { kind: "torso-yaw" } });
+  expect(input.match.composition).toBe("not-matched");
+});

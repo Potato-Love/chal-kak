@@ -1,16 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { advanceAutoShoot, autoShootPolicy, type StableWindow } from "../capture/auto-shoot";
+import { advanceAutoShoot, autoShootPolicy, type AutoStopReason, type StableWindow } from "../capture/auto-shoot";
 import type { CaptureFeedback } from "../guidance/capture-feedback";
 
 
-export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor: T) => void, stable: (a: T, b: T) => boolean) {
+export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor: T) => void, stable: (a: T, b: T, multiplier?: number) => boolean) {
   const progress = useRef<StableWindow<T> | null>(null);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const notice = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<CaptureFeedback>();
+  const [rejection, setRejection] = useState<AutoStopReason>();
   const inCountdown = useRef(false);
 
   useEffect(() => {
@@ -22,6 +23,7 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
       inCountdown.current = false;
       setCountdown(null);
       setFeedback(undefined);
+      setRejection(undefined);
     }
     window.addEventListener("pagehide", cancel);
     document.addEventListener("visibilitychange", cancel);
@@ -32,33 +34,38 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
     };
   }, [enabled, stable]);
 
-  function announceCancellation() {
+  function announceCancellation(reason: AutoStopReason) {
+    setRejection(reason);
     setFeedback("cancelled");
     clearTimeout(notice.current);
     notice.current = setTimeout(() => {
       notice.current = undefined;
       setFeedback(undefined);
+      setRejection(undefined);
     }, 1_800);
   }
 
-  function observe(pose: T | undefined, sampledAt: number, eyeCorrection = false) {
+  function observe(pose: T | undefined, sampledAt: number, alignment: "matched" | "near" | AutoStopReason = "matched") {
     if (!enabled || document.hidden) return;
     clearTimeout(expiry.current);
     const fresh = performance.now() - sampledAt < autoShootPolicy.maxSampleGapMs;
     const previous = progress.current;
-    const next = advanceAutoShoot(previous, fresh ? pose : undefined, sampledAt, stable);
+    const next = advanceAutoShoot(previous, fresh ? pose : undefined, sampledAt, stable, fresh ? alignment : "analysis");
     const abandoned = inCountdown.current && next.countdown === null && !next.shouldCapture;
     progress.current = next.window;
     inCountdown.current = next.countdown !== null;
     setCountdown(next.countdown);
-    if (eyeCorrection) {
+    if (alignment === "eyes") {
       clearTimeout(notice.current);
       notice.current = undefined;
       setFeedback(undefined);
-    } else if (abandoned) announceCancellation();
+      setRejection(undefined);
+    } else if (abandoned) announceCancellation(next.reason ?? "analysis");
+    else if (next.window?.pause) setFeedback("settling");
     else if (next.countdown !== null) {
       clearTimeout(notice.current);
       notice.current = undefined;
+      setRejection(undefined);
       setFeedback("countdown");
     } else if (!notice.current) {
       const restarted = !!previous && next.window?.startedAt === sampledAt;
@@ -69,16 +76,19 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
       });
     }
     if (next.window) {
+      const pause = next.window.pause;
+      const deadline = Math.min(sampledAt + autoShootPolicy.maxSampleGapMs,
+        pause ? pause.since + autoShootPolicy.wobbleGraceMs : Infinity);
       expiry.current = setTimeout(() => {
         progress.current = null;
         setCountdown(null);
-        if (inCountdown.current) announceCancellation();
+        if (inCountdown.current) announceCancellation(pause?.reason ?? "analysis");
         else if (!notice.current) setFeedback(undefined);
         inCountdown.current = false;
-      }, autoShootPolicy.maxSampleGapMs);
+      }, Math.max(0, deadline - performance.now()));
     }
-    if (next.shouldCapture && pose && next.anchor) onCapture(pose, next.anchor);
+    if (next.shouldCapture && pose !== undefined && next.anchor !== undefined) onCapture(pose, next.anchor);
   }
 
-  return { countdown: enabled ? countdown : null, feedback: enabled ? feedback : undefined, observe };
+  return { countdown: enabled ? countdown : null, feedback: enabled ? feedback : undefined, rejection: enabled ? rejection : undefined, observe };
 }

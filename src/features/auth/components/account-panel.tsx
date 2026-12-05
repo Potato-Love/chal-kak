@@ -9,6 +9,8 @@ import { useCaptureSession } from "../../session/capture-session-provider";
 import { isExistingSignup, isSignupCode, minimumSignupPasswordLength, signupError, signupValidationError } from "../signup";
 import { SignupForm } from "./signup-form";
 
+const loginInputClass = "min-h-11 min-w-0 rounded-lg border border-neutral-300 px-4 py-2 text-base text-neutral-950 placeholder:text-neutral-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-800 disabled:bg-neutral-50 login-form-input";
+
 function signInError(code?: string) {
   switch (code) {
     case "invalid_credentials":
@@ -51,7 +53,7 @@ export function AccountPanel() {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [authForm, setAuthForm] = useState<"home" | "login" | "signup">("home");
+  const [authForm, setAuthForm] = useState<"login" | "signup">("login");
   const [deletionOwner, setDeletionOwner] = useState<string>();
   const accountId = account.status === "signed-in" ? account.id : undefined;
   const [previousAccountId, setPreviousAccountId] = useState(accountId);
@@ -67,7 +69,7 @@ export function AccountPanel() {
   if (account.status !== previousAccountStatus) {
     setPreviousAccountStatus(account.status);
     if (previousAccountStatus === "signed-in") {
-      changeAuthForm("home");
+      changeAuthForm("login");
     }
   }
 
@@ -80,7 +82,7 @@ export function AccountPanel() {
     }
   }
 
-  function changeAuthForm(form: "home" | "login" | "signup") {
+  function changeAuthForm(form: "login" | "signup") {
     setAuthForm(form);
     setSignupEmail(undefined);
     setMessage(undefined);
@@ -156,7 +158,7 @@ export function AccountPanel() {
         if (error || !data.session) {
           setMessage(signupError(action, error?.code));
         } else {
-          changeAuthForm("home");
+          changeAuthForm("login");
           if (mounted.current) completeSignIn(data.session.user.id);
         }
       } else {
@@ -248,58 +250,53 @@ export function AccountPanel() {
   return (
     <div className="flex flex-col gap-4">
       {account.status === "unconfigured" && (
-        <p role="status">아직 계정 서비스가 연결되지 않았습니다. 레퍼런스 선택과 촬영은 바로 사용할 수 있습니다.</p>
+        <>
+          <h1 className="text-xl leading-tight font-semibold">로그인</h1>
+          <p role="status">아직 계정 서비스가 연결되지 않았습니다. 레퍼런스 선택과 촬영은 바로 사용할 수 있습니다.</p>
+        </>
       )}
       {account.status === "checking" && <AccountSkeleton />}
-      {account.status === "signed-out" && authForm === "home" && (
-        <section aria-label="계정 시작" className="flex flex-col gap-3 rounded-xl border border-neutral-200 p-5">
-          <p className="text-sm text-neutral-600">
-            {returnToLibraryTab
-              ? `로그인하면 선택한 ‘${nextTab === "saved" ? "저장된 레퍼런스" : "내 사진"}’ 탭으로 이동해요.`
-              : "촬영 사진과 저장한 레퍼런스를 계정에서 볼 수 있어요."}
-          </p>
-          <button type="button" onClick={() => changeAuthForm("login")}
-            className="min-h-11 rounded-lg bg-neutral-800 px-4 text-sm font-medium text-white">로그인</button>
-          <button type="button" onClick={() => changeAuthForm("signup")}
-            className="min-h-11 rounded-lg border border-neutral-300 px-4 text-sm font-medium">회원가입</button>
-        </section>
-      )}
-      {account.status === "signed-out" && authForm !== "home" && (
-        <button type="button" disabled={pending} onClick={() => changeAuthForm("home")}
-          className="min-h-11 self-start text-sm underline underline-offset-4">마이페이지로 돌아가기</button>
-      )}
       {account.status === "signed-out" && authForm === "login" && (
-        <form method="post" onSubmit={signIn} className="flex flex-col gap-5 rounded-xl border border-neutral-200 p-5">
-          <div className="space-y-1.5">
-            <h2 className="font-semibold">로그인</h2>
-            <p className="text-sm text-neutral-600">로그인하면 촬영 사진과 저장한 레퍼런스를 계정에서 볼 수 있어요.</p>
-          </div>
-          <label className="grid gap-1.5 text-sm text-neutral-700">
-            이메일
-            <input type="email" name="email" autoComplete="username" required disabled={pending} className="min-h-11 min-w-0 rounded-lg border border-neutral-300 px-3 py-2 text-base text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-800 disabled:bg-neutral-50" />
-          </label>
-          <label className="grid gap-1.5 text-sm text-neutral-700">
-            비밀번호
-            <input type="password" name="password" autoComplete="current-password" required disabled={pending} className="min-h-11 min-w-0 rounded-lg border border-neutral-300 px-3 py-2 text-base text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-800 disabled:bg-neutral-50" />
-          </label>
-          <button type="submit" disabled={pending} className="min-h-11 cursor-pointer rounded-lg bg-neutral-800 px-4 py-2 text-sm font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60">
-            {pending ? "로그인 중…" : "로그인"}
-          </button>
+        <div className="login-form-enter flex flex-col gap-4">
+          <h1 className="text-xl leading-tight font-semibold">로그인</h1>
+          <form method="post" onSubmit={signIn} aria-busy={pending} className="mt-6 flex flex-col gap-6">
+            <label className="grid gap-2">
+              이메일
+              <input type="email" name="email" autoComplete="username" placeholder="이메일 입력"
+                required disabled={pending} className={loginInputClass} />
+            </label>
+            <label className="grid gap-2">
+              비밀번호
+              <input type="password" name="password" autoComplete="current-password" placeholder="비밀번호 입력"
+                required disabled={pending} className={loginInputClass} />
+            </label>
+            <button type="submit" disabled={pending} className="min-h-11 cursor-pointer rounded-lg bg-neutral-800 px-4 py-2 text-white focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60 login-form-action">
+              {pending ? "로그인 중…" : "로그인"}
+            </button>
+          </form>
           <button type="button" disabled={pending} onClick={() => changeAuthForm("signup")}
-            className="min-h-11 self-center text-sm underline underline-offset-4">
+            className="min-h-11 self-start text-base underline underline-offset-4 login-form-action">
             회원가입
           </button>
-        </form>
+          {returnToLibraryTab && (
+            <p className="text-sm text-neutral-600">
+              {nextTab === "saved" ? "로그인하면 저장된 레퍼런스를 열어요." : "로그인하면 내 사진을 열어요."}
+            </p>
+          )}
+        </div>
       )}
       {account.status === "signed-out" && authForm === "signup" && (
-        <SignupForm email={signupEmail} pending={pending} minimumPasswordLength={minimumSignupPasswordLength}
-          onSignUp={event => { event.preventDefault(); void submitSignup("signup", event.currentTarget); }}
-          onVerify={event => { event.preventDefault(); void submitSignup("verify", event.currentTarget); }}
-          onResend={() => { void submitSignup("resend"); }}
-          onBack={() => changeAuthForm("login")} onEditEmail={() => changeAuthForm("signup")} />
+        <div>
+          <SignupForm email={signupEmail} pending={pending} minimumPasswordLength={minimumSignupPasswordLength}
+            onSignUp={event => { event.preventDefault(); void submitSignup("signup", event.currentTarget); }}
+            onVerify={event => { event.preventDefault(); void submitSignup("verify", event.currentTarget); }}
+            onResend={() => { void submitSignup("resend"); }}
+            onBack={() => changeAuthForm("login")} onEditEmail={() => changeAuthForm("signup")} />
+        </div>
       )}
       {account.status === "signed-in" && (
         <>
+          <h1 className="text-xl leading-tight font-semibold">마이페이지</h1>
           <section aria-label="내 계정" className="rounded-xl border border-neutral-200 p-5">
             <h2 className="text-sm font-medium text-neutral-600">내 계정</h2>
             <p className="mt-2 font-semibold break-all">{account.email ?? "로그인된 계정"}</p>

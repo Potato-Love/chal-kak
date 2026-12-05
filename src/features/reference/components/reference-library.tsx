@@ -5,8 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CaptureMode } from "../../../types/capture";
 import { PrivateGallery } from "../../gallery/components/private-gallery";
 import { useCaptureSession } from "../../session/capture-session-provider";
-import { LibraryBottomNav, type LibraryTab } from "./library-bottom-nav";
-import { LibraryLayout } from "./library-layout";
+import type { LibraryTab } from "./library-bottom-nav";
 import { PublicReferenceCards } from "./public-reference-cards";
 import { ReferencePreviewDialog } from "./reference-preview-dialog";
 import { SavedReferenceRelations } from "./saved-reference-relations";
@@ -23,9 +22,7 @@ export function ReferenceLibrary({ initialTab = "public" }: { initialTab?: Libra
   const { dispatch, account } = useCaptureSession();
   const ownerId = account.status === "signed-in" ? account.id : undefined;
   const active = useRef<AbortController | null>(null);
-  const content = useRef<HTMLElement>(null);
-  const [tab, setTab] = useState<LibraryTab>(initialTab);
-  const [savedOpened, setSavedOpened] = useState(initialTab === "saved");
+  const tab = initialTab;
   const [preview, setPreview] = useState<{ candidate: ReferenceCandidate; ownerId?: string }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -85,50 +82,30 @@ export function ReferenceLibrary({ initialTab = "public" }: { initialTab?: Libra
 
   return (
     <>
-      <LibraryLayout
-        contentRef={content}
-        navigation={
-          <LibraryBottomNav
-            tab={tab}
-            disabled={pending || checkingAccount}
-            onTabChange={nextTab => {
-              if (nextTab === tab) return;
-              if (nextTab === "my-photos" && account.status !== "signed-in") {
-                router.push(`/login?nextTab=${nextTab}`);
-                return;
-              }
-              content.current?.scrollTo(0, 0);
-              setTab(nextTab);
-              if (nextTab === "saved") setSavedOpened(true);
-            }}
+      <h1 className="text-xl leading-tight font-semibold">{headings[tab]}</h1>
+      {tab === "public" && <PublicReferenceCards disabled={libraryDisabled} choose={openPreview} />}
+      {tab === "saved" && !checkingAccount && (
+        <SavedReferenceRelations key={`${ownerId ?? "guest"}:${relationsRevision}`}
+          ownerId={ownerId} disabled={libraryDisabled} choose={openPreview} />
+      )}
+      {tab === "saved" && (
+        <div className="flex flex-1 flex-col gap-5">
+          <AccountReferences
+            key={ownerId ? `${ownerId}:${cloudRevision?.ownerId === ownerId ? cloudRevision.version : 0}` : "guest"}
+            ownerId={ownerId}
+            disabled={libraryDisabled}
+            choose={openPreview}
           />
-        }
-      >
-        <h1 className="text-xl leading-tight font-semibold">{headings[tab]}</h1>
-        {tab === "public" && <PublicReferenceCards disabled={libraryDisabled} choose={openPreview} />}
-        {tab === "saved" && !checkingAccount && (
-          <SavedReferenceRelations key={`${ownerId ?? "guest"}:${relationsRevision}`}
-            ownerId={ownerId} disabled={libraryDisabled} choose={openPreview} />
-        )}
-        {savedOpened && (
-          <div hidden={tab !== "saved"} className={tab === "saved" ? "flex flex-1 flex-col gap-5" : "hidden"}>
-            <AccountReferences
-              key={ownerId ? `${ownerId}:${cloudRevision?.ownerId === ownerId ? cloudRevision.version : 0}` : "guest"}
-              ownerId={ownerId}
-              disabled={libraryDisabled}
-              choose={openPreview}
-            />
-            <LocalReferences
-              key={ownerId ?? "device"}
-              disabled={libraryDisabled}
-              ownerId={ownerId}
-              choose={openPreview}
-              onUploaded={id => setCloudRevision(current => ({ ownerId: id, version: (current?.version ?? 0) + 1 }))}
-            />
-          </div>
-        )}
-        {tab === "my-photos" && <PrivateGallery onChooseReference={openPreview} />}
-      </LibraryLayout>
+          <LocalReferences
+            key={ownerId ?? "device"}
+            disabled={libraryDisabled}
+            ownerId={ownerId}
+            choose={openPreview}
+            onUploaded={id => setCloudRevision(current => ({ ownerId: id, version: (current?.version ?? 0) + 1 }))}
+          />
+        </div>
+      )}
+      {tab === "my-photos" && <PrivateGallery onChooseReference={openPreview} />}
       {currentPreview && (
         <ReferencePreviewDialog
           label={currentPreview.label}

@@ -23,6 +23,11 @@ export interface GuidanceAction {
   readonly advisory?: boolean;
   readonly visual?: GuidanceVisual;
   readonly evidence?: GuidanceEvidence;
+  /** Clock of the inference supplying quantitative evidence. */
+  readonly observedAt?: number;
+  readonly expiresAt?: number;
+  /** Candidates that may help resolve the same correction when it stops progressing. */
+  readonly correctionGroup?: string;
 }
 
 const directions = { left: "왼쪽", right: "오른쪽", up: "위", down: "아래" } as const;
@@ -47,14 +52,14 @@ export function compositionCues(
   const actions: GuidanceAction[] = [
     {
       key: `composition:${horizontal}`, oppositeKey: `composition:${opposites[horizontal]}`,
-      actor: "subject", priority: "composition", score: Math.abs(x),
+      actor: "subject", priority: "composition", correctionGroup: "composition", score: Math.abs(x),
       text: `화면 ${directions[horizontal]}으로 조금 이동해 주세요.`,
       visual: { kind: "subject-move", direction: horizontal },
       evidence: { space: "capture-frame", unit: "image-ratio", target: target.centerX, current: current.centerX, normalizedError: Math.abs(x) },
     },
     {
       key: `composition:camera-${camera}`, oppositeKey: `composition:camera-${opposites[camera]}`,
-      actor: "photographer", priority: "composition", score: Math.abs(y),
+      actor: "photographer", priority: "composition", correctionGroup: "composition", score: Math.abs(y),
       text: `카메라를 살짝 ${directions[camera]}로 향하게 해 주세요.`,
       visual: { kind: "camera-tilt", direction: camera },
       evidence: { space: "capture-frame", unit: "image-ratio", target: target.centerY, current: current.centerY, normalizedError: Math.abs(y) },
@@ -62,7 +67,7 @@ export function compositionCues(
     {
       key: resize > 0 ? "composition:nearer" : "composition:farther",
       oppositeKey: resize > 0 ? "composition:farther" : "composition:nearer",
-      actor: "photographer", priority: "composition", score: Math.abs(resize),
+      actor: "photographer", priority: "composition", correctionGroup: "composition", score: Math.abs(resize),
       text: resize > 0 ? "카메라를 조금 더 가까이 가져가 주세요." : "카메라를 조금 더 멀리 놓아 주세요.",
       visual: { kind: "camera-distance", direction: resize > 0 ? "toward" : "away" },
       evidence: { space: "capture-frame", unit: "image-ratio", normalizedError: Math.abs(resize) },
@@ -91,6 +96,12 @@ const endpoints: Readonly<Record<string, readonly [noun: string, particle: strin
   leftLowerLeg: ["왼쪽 발목", "을"], rightLowerLeg: ["오른쪽 발목", "을"],
 };
 
+function limbGroup(part: string) {
+  const side = part.startsWith("left") ? "left" : "right";
+  if (/Elbow|Arm/i.test(part)) return `pose:${side}:arm`;
+  if (/Knee|Hip|Thigh|LowerLeg/.test(part)) return `pose:${side}:leg`;
+}
+
 export function poseCues(match: {
   poseAssessment: MatchSnapshot["pose"];
 }, mirror: boolean): GuidanceAction[] {
@@ -105,7 +116,7 @@ export function poseCues(match: {
     const chain = poseAngles.find(([key]) => key === part);
     if (!chain) continue;
     const [, a, b, c] = chain;
-    const base = { actor: "subject", priority: "pose", score, part: `joint:${part}` } as const;
+    const base = { actor: "subject", priority: "pose", score, part: `joint:${part}`, correctionGroup: limbGroup(part) } as const;
     const visual = { kind: "joint", joints: [a, b, c] } as const;
     const joint = joints[part as keyof typeof joints];
     const measured = measurements?.joints[part];
@@ -137,7 +148,7 @@ export function poseCues(match: {
     const segment = poseSegments.find(([key]) => key === part);
     if (!segment) continue;
     const [, from, to] = segment;
-    const base = { actor: "subject", priority: "pose", score, part: `segment:${part}` } as const;
+    const base = { actor: "subject", priority: "pose", score, part: `segment:${part}`, correctionGroup: limbGroup(part) } as const;
     const visual = { kind: "segment", joints: [from, to] } as const;
     const measured = measurements?.segments[part];
     // Near 180° no single stable correction direction can be inferred from a frame.
@@ -187,7 +198,7 @@ export function torsoCues(axes: DirectionAssessment["torsoAxes"], mirror: boolea
     }
     return [{
       key: `torso:${axis}:${positive}`, oppositeKey: `torso:${axis}:${!positive}`,
-      actor: "subject", priority: "direction", advisory: true, text, score: Math.abs(error) / tolerance, visual,
+      actor: "subject", priority: "direction", advisory: true, correctionGroup: "torso", text, score: Math.abs(error) / tolerance, visual,
       evidence: { space: axis === "yaw" ? "camera-3d" : "source-image", unit: "degrees",
         target: measurement.target, current: measurement.current, normalizedError: Math.abs(error) / tolerance },
     }];
@@ -195,7 +206,7 @@ export function torsoCues(axes: DirectionAssessment["torsoAxes"], mirror: boolea
 }
 
 export function bodyCompositionDistance(match: LiveMatch, orientation: DirectionAssessment) {
-  if (match.pose !== "matched" || orientation.torsoAxes?.yaw.status === "not-matched" ||
+  if (match.pose !== "matched" || Object.values(orientation.torsoAxes ?? {}).some(axis => axis.status === "not-matched") ||
       !match.targetBounds || !match.currentBounds) return;
   return bodyScaleCorrection(match.targetPoints, match.currentPoints, match.targetBounds, match.currentBounds, match.scope);
 }
@@ -213,16 +224,19 @@ export function buildGuidanceCandidates({
   const issue = getAnalysisFeedback(pose, match, requireFraming);
   if (issue) return [{ key: `analysis:${issue}`, actor: "system", priority: "blocking", text: issue, personMissing: !pose, visual: { kind: "framing", region: "body" } }];
   const candidates = poseCues(match, mirror);
-  if (mode === "full-composition" && match.composition !== "matched") {
-    const composition = compositionCues(match, mirror, bodyCompositionDistance(match, orientation));
-    // Scale and box shape can change with pose. Correct the pose before repeating a generic framing instruction.
-    if (composition[0]?.key !== "composition:frame" || !candidates.length) return composition;
-  }
+  const composition = mode === "full-composition" && match.composition !== "matched"
+    ? compositionCues(match, mirror, bodyCompositionDistance(match, orientation)) : [];
+  if (composition.length && composition[0].key !== "composition:frame") return composition;
 
+  const torso = match.scope?.kind === "single-limb" ? [] : torsoCues(orientation.torsoAxes, mirror);
+  // A box without a supported direction can be changed by posture itself.
+  if (composition.length) {
+    const measuredPose = candidates.filter(cue => cue.evidence);
+    return measuredPose.length ? measuredPose : torso.length ? torso : candidates.length ? candidates : composition;
+  }
   if (candidates.length) return candidates;
-  if (match.scope?.kind === "single-limb") return [];
-  const torso = torsoCues(orientation.torsoAxes, mirror);
   if (torso.length) return torso;
+  if (match.scope?.kind === "single-limb") return [];
   if (!orientation.torsoAxes && orientation.torso === "not-matched" && (!match.scope ||
     [11, 12, 23, 24].every(index => match.scope?.joints.includes(index)))) {
     return [{ key: "direction:torso", advisory: true, actor: "subject", priority: "direction", text: "어깨와 골반을 함께 돌려 몸통 방향을 레퍼런스에 맞춰 주세요." }];

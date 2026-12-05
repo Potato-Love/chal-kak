@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { GuidanceGeometry, GuidanceVisual, GuideDirection } from "../../../types/guidance";
+import type { CorrectionGeometry } from "../correction-geometry";
 import { guideFrame } from "../../composition/composition-matcher";
 import "./active-correction-guide.css";
 
@@ -8,11 +9,24 @@ const rotation: Record<GuideDirection, number> = { right: 0, down: 90, left: 180
 function Lines({ currentLine, targetLine, extraLine }: GuidanceGeometry) {
   return (
     <>
-      {currentLine && <line x1={currentLine[0].x} y1={currentLine[0].y} x2={currentLine[1].x} y2={currentLine[1].y} />}
+      {currentLine && <line data-current-axis="" x1={currentLine[0].x} y1={currentLine[0].y} x2={currentLine[1].x} y2={currentLine[1].y} />}
       {extraLine && <line x1={extraLine[0].x} y1={extraLine[0].y} x2={extraLine[1].x} y2={extraLine[1].y} />}
-      {targetLine && <line x1={targetLine[0].x} y1={targetLine[0].y} x2={targetLine[1].x} y2={targetLine[1].y}
+      {targetLine && <line data-target-axis="" x1={targetLine[0].x} y1={targetLine[0].y} x2={targetLine[1].x} y2={targetLine[1].y}
         strokeDasharray="4 5" strokeOpacity=".85" />}
     </>
+  );
+}
+
+function FacePlane({ geometry }: { geometry: CorrectionGeometry }) {
+  const { facePlane, anchor } = geometry;
+  if (!facePlane) return null;
+  const { radiusX, radiusY, rotateDegrees, currentPath, targetPath } = facePlane;
+  return (
+    <g data-face-plane="" transform={`translate(${anchor.x} ${anchor.y}) rotate(${rotateDegrees})`}>
+      <ellipse rx={radiusX} ry={radiusY} stroke="white" strokeWidth="1" strokeOpacity=".5" />
+      <path d={currentPath} data-current-axis="" />
+      <path d={targetPath} data-target-axis="" strokeDasharray="4 4" />
+    </g>
   );
 }
 
@@ -119,17 +133,28 @@ export function visibleGlyphAnchor(geometry: GuidanceGeometry, extent: number) {
   };
 }
 
-export function ActiveCorrectionGuide({ visual, geometry, advisory }: {
+export function ActiveCorrectionGuide({ visual, geometry, advisory, progress }: {
   visual: GuidanceVisual;
-  geometry: GuidanceGeometry;
+  geometry: CorrectionGeometry;
   advisory?: boolean;
+  progress?: number;
 }) {
   const markerId = useId();
   const tip = `url(#${markerId})`;
   const size = Math.max(18, Math.min(visual.kind.startsWith("face-") ? 46 : 31, geometry.size));
   const { anchor } = geometry;
-  const glyphAnchor = visual.kind === "framing" ? anchor : visibleGlyphAnchor(geometry, size + 7);
-  const moved = glyphAnchor.x !== anchor.x || glyphAnchor.y !== anchor.y;
+  const faceArea = geometry.facePlane && geometry.bounds;
+  const arrowAnchor = faceArea && visual.kind === "face-yaw" ? { x: anchor.x, y: faceArea.bottom + 5 } :
+    faceArea && visual.kind === "face-pitch" ? {
+      x: anchor.x < guideFrame.width / 2 ? faceArea.right + 12 : faceArea.left - 12,
+      y: faceArea.bottom - 12,
+    } : anchor;
+  const glyphAnchor = visual.kind === "framing" ? anchor : visibleGlyphAnchor({ ...geometry, anchor: arrowAnchor }, size + 7);
+  const moved = !faceArea && (glyphAnchor.x !== anchor.x || glyphAnchor.y !== anchor.y);
+  const error = progress ?? geometry.facePlane?.errorRatio ?? geometry.faceErrorRatio;
+  const measured = error !== undefined && Number.isFinite(error);
+  const faceMotion = visual.kind.startsWith("face-") && measured;
+  const emphasis = measured ? Math.max(.6, Math.min(1, .6 + error * .16)) : 1;
   const direction = "direction" in visual ? visual.direction :
     visual.kind === "joint" ? visual.motion : visual.kind === "eyes" ? visual.state :
     visual.kind === "shoulder-tilt" ? "up" : undefined;
@@ -143,12 +168,15 @@ export function ActiveCorrectionGuide({ visual, geometry, advisory }: {
         </marker>
       </defs>
       <Lines {...geometry} />
+      <FacePlane geometry={geometry} />
       {moved && <>
         <circle cx={anchor.x} cy={anchor.y} r="3" />
         <line x1={anchor.x} y1={anchor.y} x2={glyphAnchor.x} y2={glyphAnchor.y} strokeDasharray="2 4" />
       </>}
       <g transform={`translate(${glyphAnchor.x} ${glyphAnchor.y})`}>
-        {glyph({ visual, size, tip, geometry })}
+        <g data-face-emphasis={faceMotion ? emphasis : undefined} opacity={emphasis}>
+          {glyph({ visual, size: visual.kind === "framing" ? size : size * emphasis, tip, geometry })}
+        </g>
       </g>
     </g>
   );

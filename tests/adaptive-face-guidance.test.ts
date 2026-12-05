@@ -3,7 +3,7 @@ import { advanceAutoShoot } from "../src/features/capture/auto-shoot";
 import { capturePhoto } from "../src/features/capture/capture-controller";
 import { diagnoseCapture } from "../src/features/capture/post-capture-diagnosis";
 import {
-  adaptiveCapturePolicy, buildAdaptiveGuidance, evaluateAdaptiveMatch, observeEyeCue, stableAdaptiveFrame,
+  adaptiveCapturePolicy, autoFrameAlignment, buildAdaptiveGuidance, evaluateAdaptiveMatch, observeEyeCue, stableAdaptiveFrame,
 } from "../src/features/guidance/adaptive-match";
 import { validateAdaptiveReference } from "../src/features/reference/adaptive-reference";
 import { createCaptureSession, reduceCaptureSession } from "../src/features/session/capture-session";
@@ -138,7 +138,7 @@ describe("adaptive comparison and cues", () => {
   });
 });
 
-function camera(selection: ReferenceSelection, observations: readonly (FrameAnalysis | undefined)[]) {
+function camera(selection: ReferenceSelection, observations: readonly (FrameAnalysis | undefined)[], retryPose = false) {
   const video = { readyState: 2, videoWidth: frame.width, videoHeight: frame.height, currentTime: 0 };
   const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: vi.fn() }) };
   const drawOutput = vi.fn();
@@ -148,11 +148,14 @@ function camera(selection: ReferenceSelection, observations: readonly (FrameAnal
   vi.stubGlobal("document", { hidden: false, createElement: vi.fn().mockReturnValueOnce(canvas).mockReturnValueOnce(output) });
   const analyzeFrame = vi.fn().mockImplementation(() => observations[Math.min(analyzeFrame.mock.calls.length - 1, observations.length - 1)]);
   const controller = new AbortController();
+  const onRejected = vi.fn();
   const result = capturePhoto({
     video: video as HTMLVideoElement, selection, signal: controller.signal, capturedAtMs: 1000, mirror: false,
-    analyze: () => undefined, analyzeFrame, acceptAnalysis: match => match.autoShootMatch,
+    analyze: () => undefined, analyzeFrame, onRejected,
+    ...(retryPose ? { shutterCheck: (match: ReturnType<typeof evaluateAdaptiveMatch>) => autoFrameAlignment(selection, match) }
+      : { acceptAnalysis: (match: ReturnType<typeof evaluateAdaptiveMatch>) => match.autoShootMatch }),
   });
-  return { result, video, encode, analyzeFrame, canvas, drawOutput, controller };
+  return { result, video, encode, analyzeFrame, canvas, drawOutput, controller, onRejected };
 }
 
 afterEach(() => {
@@ -192,6 +195,62 @@ describe("adaptive shutter and session", () => {
     for (let t = 200; t <= 3000; t += 200) step = advanceAutoShoot(step.window, before, t, stable);
     expect(step.shouldCapture).toBe(true);
     expect(advanceAutoShoot(step.window, undefined, 3200, stable).shouldCapture).toBe(false);
+  });
+
+  it("compensates face translation only in pose mode", () => {
+    const selection = select();
+    const moved = { ...face, eyeLine: [{ ...face.eyeLine[0], x: face.eyeLine[0].x + 0.04 },
+      { ...face.eyeLine[1], x: face.eyeLine[1].x + 0.04 }] as const,
+      nose: { ...face.nose!, x: face.nose!.x + 0.04 },
+      composition: { ...face.composition, centerX: face.composition.centerX + 0.04 },
+    };
+    expect(stableAdaptiveFrame(selection, { face }, { face: moved })).toBe(true);
+    expect(stableAdaptiveFrame({ ...selection, mode: "full-composition" }, { face }, { face: moved })).toBe(false);
+  });
+
+  it("skips near poses and blinking candidates and saves only the later exact frame that matches the eye goal", async () => {
+    vi.useFakeTimers();
+    const selection = select();
+    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.068 } } };
+    const exact = { face };
+    expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, near))).toBe("near");
+    expect(evaluateAdaptiveMatch(selection, near).autoShootMatch).toBe(false);
+    const run = camera(selection, [near,
+      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.045 } } },
+      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.02 } } },
+      exact], true);
+    run.video.currentTime = 0.2;
+    await vi.advanceTimersByTimeAsync(110);
+    expect(run.encode).not.toHaveBeenCalled();
+    run.video.currentTime = 0.4;
+    await vi.advanceTimersByTimeAsync(110);
+    run.video.currentTime = 0.6;
+    await vi.advanceTimersByTimeAsync(110);
+    await expect(run.result).resolves.toMatchObject({ snapshot: { status: "matched", face: { eyes: "matched" } } });
+    expect(run.encode).toHaveBeenCalledOnce();
+  });
+
+  it.each(["timeout", "loss", "large mismatch"] as const)("cannot encode a near frame after %s", async scenario => {
+    vi.useFakeTimers();
+    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.068 } } };
+    const bad = scenario === "loss" ? undefined : { face: { ...face, direction: { ...face.direction, yawProxy: 0.09 } } };
+    const run = camera(select(), [near, bad], true);
+    if (scenario !== "timeout") run.video.currentTime = 0.2;
+    await vi.advanceTimersByTimeAsync(adaptiveCapturePolicy.eyeRetryMs + 100);
+    await expect(run.result).resolves.toBeUndefined();
+    expect(run.onRejected).toHaveBeenCalledWith(scenario === "large mismatch" ? "alignment" : "analysis");
+    expect(run.encode).not.toHaveBeenCalled();
+  });
+
+  it("rejects large motion between consecutive shutter candidates", async () => {
+    vi.useFakeTimers();
+    const faceAt = (yawProxy: number) => ({ face: { ...face, direction: { ...face.direction, yawProxy } } });
+    const run = camera(select(), [faceAt(0.068), faceAt(-0.055)], true);
+    run.video.currentTime = 0.2;
+    await vi.advanceTimersByTimeAsync(110);
+    await expect(run.result).resolves.toBeUndefined();
+    expect(run.onRejected).toHaveBeenCalledWith("movement");
+    expect(run.encode).not.toHaveBeenCalled();
   });
 
   it("encodes only the frozen candidate whose eyes match and records the expected closure", async () => {
@@ -235,5 +294,48 @@ describe("adaptive shutter and session", () => {
     let session = reduceCaptureSession(createCaptureSession(), { type: "select", selection });
     session = reduceCaptureSession(session, { type: "change-face-settings", settings: { direction: false, eyes: false } });
     expect(reduceCaptureSession(session, { type: "capture", attemptId: session.attemptId, result: captured })).toBe(session);
+  });
+});
+
+describe("framing guidance dependencies", () => {
+  const compMode = "full-composition" as const;
+
+  it("corrects a face axis before generic framing and leaves composition required", () => {
+    const selection = { ...select(), mode: compMode };
+    const narrower = {
+      ...face, direction: { ...face.direction, yawProxy: 0.16 },
+      composition: { ...face.composition, bounds: { ...bounds, left: 0.4, right: 0.6 } },
+    };
+    const analysis = { face: narrower };
+    const match = evaluateAdaptiveMatch(selection, analysis);
+    expect(match).toMatchObject({ composition: "not-matched", autoShootMatch: false });
+    expect(buildAdaptiveGuidance(selection, analysis, match, false, true, false)[0].visual?.kind)
+      .toBe("face-yaw");
+  });
+
+  it("does not hide required Hybrid face recovery behind generic body framing", () => {
+    const selection = { ...select([posePoints]), mode: compMode };
+    const analysis = { pose };
+    const match = evaluateAdaptiveMatch(selection, analysis);
+    const body = match.body!;
+    const genericBody = { ...body, composition: "not-matched" as const };
+    expect(buildAdaptiveGuidance(selection, analysis, { ...match, body: genericBody }, false, true, false)[0].key)
+      .toBe("face:visibility");
+    expect(match.autoShootMatch).toBe(false);
+  });
+
+  it("keeps evidence-backed position and clipped face framing ahead of face-angle guidance", () => {
+    const selection = { ...select(), mode: compMode };
+    for (const [left, right, key] of [
+      [0.35, 0.85, "composition:left"], [0.55, 1.05, "face:frame-edge"],
+    ] as const) {
+      const displaced = {
+        ...face, direction: { ...face.direction, yawProxy: 0.16 },
+        composition: { ...face.composition, bounds: { ...bounds, left, right } },
+      };
+      const analysis = { face: displaced };
+      const match = evaluateAdaptiveMatch(selection, analysis);
+      expect(buildAdaptiveGuidance(selection, analysis, match, false, true, false)[0].key).toBe(key);
+    }
   });
 });

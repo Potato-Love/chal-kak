@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaptureResult } from "../../../types/capture";
 import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference";
-import { canCapture, capturePhoto } from "../../capture/capture-controller";
-import { adaptiveCapturePolicy, evaluateAdaptiveMatch, faceComparisonSettings, stableAdaptiveFrame } from "../../guidance/adaptive-match";
+import { autoShootPolicy, type AutoStopReason } from "../../capture/auto-shoot";
+import { canCapture, capturePhoto, type ShutterCheck } from "../../capture/capture-controller";
+import { adaptiveCapturePolicy, autoFrameAlignment, evaluateAdaptiveMatch, faceComparisonSettings, stableAdaptiveFrame } from "../../guidance/adaptive-match";
 import { useVoiceGuidance } from "../../guidance/voice-guidance";
 import { CameraGuide } from "./camera-guide";
 import { openCameraPreview, type ActiveCamera, type CameraRequest } from "../camera-controller";
@@ -24,7 +25,7 @@ function cameraMessage(error: unknown) {
 interface PendingCapture {
   controller: AbortController;
   automatic: boolean;
-  checkRetry?: (analysis?: FrameAnalysis, sampledAt?: number) => boolean;
+  checkRetry?: (analysis?: FrameAnalysis, sampledAt?: number) => AutoStopReason | undefined;
 }
 
 export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, onCapture }: {
@@ -34,12 +35,12 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   onCapture: (result: CaptureResult) => void;
 }) {
   const [mirror, setMirror] = useState(false);
-  const [autoRejected, setAutoRejected] = useState(false);
+  const [autoRejected, setAutoRejected] = useState<AutoStopReason>();
   const rejectionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     function resetNotice() {
       clearTimeout(rejectionTimer.current);
-      setAutoRejected(false);
+      setAutoRejected(undefined);
     }
     window.addEventListener("pagehide", resetNotice);
     document.addEventListener("visibilitychange", resetNotice);
@@ -166,7 +167,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   function requestAuto(enabled: boolean) {
     if (!enabled) {
       clearTimeout(rejectionTimer.current);
-      setAutoRejected(false);
+      setAutoRejected(undefined);
     }
     autoRequested.current = enabled;
     setAutoEnabled(enabled);
@@ -210,12 +211,19 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     }
 
     if (!automatic) requestAuto(false);
-    else setAutoRejected(false);
+    else setAutoRejected(undefined);
     const controller = new AbortController();
     const pending: PendingCapture = { controller, automatic: !!automatic };
-    const acceptable: Parameters<typeof capturePhoto>[0]["acceptAnalysis"] = automatic ? (match, analysis) =>
-      match.autoShootMatch && !!analysis && stableAdaptiveFrame(selection, automatic.sample, analysis) &&
-      stableAdaptiveFrame(selection, automatic.anchor, analysis) : undefined;
+    let rejection: AutoStopReason = "analysis";
+    const shutterCheck: ShutterCheck | undefined = automatic ? (match, analysis) => {
+      if (!analysis) return "analysis";
+      const alignment = autoFrameAlignment(selection, match);
+      if (alignment !== "matched" && alignment !== "near") return alignment;
+      const stable = (factor: number) => stableAdaptiveFrame(selection, automatic.sample, analysis, factor) &&
+        stableAdaptiveFrame(selection, automatic.anchor, analysis, factor);
+      if (alignment === "matched" && stable(1)) return "matched";
+      return stable(autoShootPolicy.nearMatchMultiplier) ? (alignment === "near" ? "near" : "near-movement") : "movement";
+    } : undefined;
     pendingCapture.current = pending;
     setCapturing(true);
     setCaptureError(false);
@@ -224,11 +232,14 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
         video, selection, mirror, signal: controller.signal, capturedAtMs,
         analyze: frame => analysisRef.current?.(frame)?.pose,
         analyzeFrame: frame => analysisRef.current?.(frame),
-        acceptAnalysis: acceptable,
-        onEyeRetry: waiting => {
-          pending.checkRetry = waiting && acceptable ? (analysis, sampledAt) =>
-            sampledAt !== undefined && performance.now() - sampledAt < adaptiveCapturePolicy.maxSampleGapMs &&
-            acceptable(evaluateAdaptiveMatch(selection, analysis), analysis) : undefined;
+        shutterCheck,
+        onRejected: reason => { rejection = reason; },
+        onShutterRetry: waiting => {
+          pending.checkRetry = waiting && shutterCheck ? (analysis, sampledAt) => {
+            if (sampledAt === undefined || performance.now() - sampledAt >= adaptiveCapturePolicy.maxSampleGapMs) return "analysis";
+            const check = shutterCheck(evaluateAdaptiveMatch(selection, analysis), analysis);
+            return check === "matched" || check === "near" || check === "near-movement" ? undefined : check;
+          } : undefined;
         },
       });
       if (controller.signal.aborted) return;
@@ -238,7 +249,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
       }
       pendingCapture.current = null;
       setCapturing(false);
-      if (automatic) announceAutoRejection();
+      if (automatic) announceAutoRejection(rejection);
     } catch {
       if (!controller.signal.aborted) {
         pendingCapture.current = null;
@@ -249,20 +260,21 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     }
   }
 
-  function announceAutoRejection() {
+  function announceAutoRejection(reason: AutoStopReason) {
     if (!autoRequested.current) return;
-    setAutoRejected(true);
+    setAutoRejected(reason);
     clearTimeout(rejectionTimer.current);
-    rejectionTimer.current = setTimeout(() => setAutoRejected(false), 1_800);
+    rejectionTimer.current = setTimeout(() => setAutoRejected(undefined), 1_800);
   }
 
-  function observeEyeRetry(analysis?: FrameAnalysis, sampledAt?: number) {
+  function observeShutterRetry(analysis?: FrameAnalysis, sampledAt?: number) {
     const pending = pendingCapture.current;
-    if (!pending?.checkRetry || pending.checkRetry(analysis, sampledAt)) return;
+    const reason = pending?.checkRetry?.(analysis, sampledAt);
+    if (!pending || !reason) return;
     pending.controller.abort();
     pendingCapture.current = null;
     setCapturing(false);
-    announceAutoRejection();
+    announceAutoRejection(reason);
   }
 
   function leaveCamera() {
@@ -288,9 +300,9 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   }
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-white text-neutral-900">
+    <main className="mx-auto flex h-dvh min-h-0 w-full max-w-lg flex-col overflow-hidden bg-white text-neutral-900">
       <h1 className="sr-only">카메라</h1>
-      <header className="flex items-center justify-between px-2 pb-1 pt-[max(0.25rem,env(safe-area-inset-top))]">
+      <header className="flex shrink-0 items-center justify-between px-2 pb-1 pt-[max(0.25rem,env(safe-area-inset-top))]">
         <Link href="/" replace onNavigate={leaveCamera} aria-label="레퍼런스 라이브러리로 돌아가기" className={controlClass}>
           <CameraIcon name="back" />
         </Link>
@@ -311,7 +323,8 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           </button>
         </div>
       </header>
-      <div className="relative aspect-[3/4] overflow-hidden bg-neutral-900">
+      <div className="flex min-h-0 flex-1 items-center justify-center bg-neutral-900 [container-type:size]">
+        <div className="relative aspect-[3/4] w-[min(100%,75cqh)] overflow-hidden bg-neutral-900">
         <video
           ref={videoRef}
           aria-label="카메라 미리보기"
@@ -337,7 +350,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             stopVoice={voice.stop}
             capturing={capturing}
             autoRejected={autoRejected}
-            onLiveAnalysis={observeEyeRetry}
+            onLiveAnalysis={observeShutterRetry}
             onAutoCapture={(sample, anchor) => { void takePhoto(Date.now(), { sample, anchor }); }}
           />
         )}
@@ -370,8 +383,9 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             )}
           </div>
         )}
+        </div>
       </div>
-      <section aria-label="촬영 조작" className="px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <section aria-label="촬영 조작" className="relative shrink-0 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div role="group" aria-label="촬영 모드" className="flex gap-1">
           {([["pose", "포즈"], ["full-composition", "포즈 · 구도"]] as const).map(([mode, label]) => (
             <button key={mode} type="button" aria-pressed={selection.mode === mode} disabled={!ready || capturing} onClick={() => {
@@ -423,7 +437,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             </button>
           </div>
         </div>
-        <div className="text-sm text-neutral-700 [&_p]:mt-2">
+        <div className="pointer-events-none absolute inset-x-4 bottom-full z-10 text-center text-sm text-white [&_p]:bg-black/75 [&_p]:px-2 [&_p]:py-1">
           {ready && status.restored && <p role="status">반대 방향 카메라를 열 수 없어 이전 카메라로 돌아왔습니다.</p>}
           {ready && status.camera.facing && (
             <p className="sr-only">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>

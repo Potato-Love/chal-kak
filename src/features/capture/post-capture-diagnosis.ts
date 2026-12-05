@@ -1,5 +1,5 @@
 import type { MatchSnapshot } from "../../types/capture";
-import { torsoAxes } from "../../types/capture-diagnostics";
+import { torsoAxes, type CaptureDiagnostics, type SpatialCoverage } from "../../types/capture-diagnostics";
 import { faceAxes } from "../../types/face";
 import { faceCues } from "../guidance/adaptive-match";
 import { compositionCues, poseCues, torsoCues } from "../guidance/guidance-engine";
@@ -58,6 +58,42 @@ function compositionDiagnosis(assessment: MatchSnapshot["composition"], mirrored
   return { label: near ? "대체로 일치" : "보정 필요", error: cue?.score ? { ratio: cue.score, tip: cue.text } : error };
 }
 
+const directionLabel = (status: MatchStatus | "excluded") => status === "matched" ? "일치" :
+  status === "not-matched" ? "차이 있음" : status === "excluded" ? "비교 대상 아님" : "분석 불가";
+
+function spatialDiagnosis(diagnostics: CaptureDiagnostics) {
+  const { spatial, bodyLocal3D } = diagnostics;
+  const largest = spatial?.largestDifference;
+  const difference = largest && largest.ratio > 1 && posePartLabels[largest.part];
+  const coverage = spatial?.coverage;
+  const differenceDetails = difference ? [{ label: "3D 참고 차이", result: difference }] : [];
+  if (!coverage) return [{ label: "신체 3D 참고", result: directionLabel(bodyLocal3D) }, ...differenceDetails];
+
+  const metrics = [coverage.joints, coverage.segments, coverage.cameraDepth];
+  const total = metrics.reduce((count, metric) => count + metric.targetCount, 0);
+  const compared = metrics.reduce((count, metric) => count + metric.comparedCount, 0);
+  const partial = compared > 0 && compared < total;
+  const summary = spatial.status === "not-matched" ? (partial ? "차이 있음 · 일부 부위 비교" : "차이 있음") :
+    !total ? "비교 대상 아님" : !compared ? "분석 불가" : partial ? "일부 부위 비교" :
+      spatial.status === "matched" ? "일치" : "비교 가능";
+  const comparisonCount = ({ comparedCount, targetCount }: SpatialCoverage) => `${comparedCount}/${targetCount} 항목 비교`;
+  const angleDetails = (metric: typeof coverage.joints) =>
+    `${comparisonCount(metric)} · 일치 ${metric.matchedCount} · 차이 ${metric.mismatchedCount}`;
+  const depthPart = coverage.cameraDepth.largestDifference;
+  const depthEndpointLabels: Record<string, string> = {
+    leftWrist: "왼쪽 손목", rightWrist: "오른쪽 손목", leftAnkle: "왼쪽 발목", rightAnkle: "오른쪽 발목",
+  };
+  const depthLabel = depthPart?.error && (posePartLabels[depthPart.part] ?? depthEndpointLabels[depthPart.part]);
+  return [
+    { label: "신체 3D 각도 참고", result: summary },
+    ...(coverage.joints.targetCount ? [{ label: "3D 관절각", result: angleDetails(coverage.joints) }] : []),
+    ...(coverage.segments.targetCount ? [{ label: "3D 세그먼트 방향", result: angleDetails(coverage.segments) }] : []),
+    ...(coverage.cameraDepth.targetCount ? [{ label: "3D 상대 깊이", result: depthLabel
+      ? `${comparisonCount(coverage.cameraDepth)} · 편차가 가장 큰 부위 ${depthLabel}` : comparisonCount(coverage.cameraDepth) }] : []),
+    ...differenceDetails,
+  ];
+}
+
 export function diagnoseCapture(snapshot: MatchSnapshot) {
   const faceOnly = snapshot.face?.kind === "face-only";
   const mirrored = snapshot.mirrored ?? false;
@@ -72,8 +108,6 @@ export function diagnoseCapture(snapshot: MatchSnapshot) {
   ].filter(error => error !== undefined);
   const torsoCue = torsoCues(diagnostics?.torsoAxes, mirrored)[0];
   const spatial = diagnostics?.spatial?.largestDifference;
-  const directionLabel = (status: MatchStatus | "excluded") => status === "matched" ? "일치" :
-    status === "not-matched" ? "차이 있음" : status === "excluded" ? "비교 대상 아님" : "분석 불가";
   const incomplete = snapshot.missingJoints?.length || (!faceOnly && snapshot.pose.status === "unavailable");
   const coreTip = incomplete ? "레퍼런스에서 비교할 부위가 모두 잘 보이도록 촬영해 보세요." :
     faceCue?.priority === "blocking" ? faceCue.text : worst(errors)?.tip;
@@ -99,9 +133,7 @@ export function diagnoseCapture(snapshot: MatchSnapshot) {
             label: torsoLabels[axis], result: directionLabel(diagnostics.torsoAxes![axis].status),
           })) : [{ label: "몸통 방향", result: directionLabel(diagnostics.torso) }]),
           ...(!snapshot.face ? [{ label: "고개 방향", result: directionLabel(diagnostics.head) }] : []),
-          { label: "신체 3D 참고", result: directionLabel(diagnostics.bodyLocal3D) },
-          ...(spatial && spatial.ratio > 1 && posePartLabels[spatial.part]
-            ? [{ label: "3D 참고 차이", result: posePartLabels[spatial.part] }] : []),
+          ...spatialDiagnosis(diagnostics),
         ] : []),
         ...(face?.settings.direction ? faceAxes.map(axis => ({
           label: faceLabels[axis], result: directionLabel(face.axes[axis]?.status ?? "excluded"),

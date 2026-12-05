@@ -90,6 +90,6 @@ describe("partial reference coverage", () => {
     const missing = { frame, landmarks: arm().slice(0, 14) };
     const match = evaluateLiveMatch(reference, missing, "pose");
     expect(advanceAutoShoot(step.window, match.autoShootMatch ? missing : undefined, 3_000, indices))
-      .toEqual({ window: null, countdown: null, shouldCapture: false });
+      .toEqual({ window: null, countdown: null, shouldCapture: false, reason: "analysis" });
   });
 });

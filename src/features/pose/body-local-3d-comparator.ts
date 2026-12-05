@@ -1,5 +1,7 @@
 import type { Landmark, PoseData } from "../../types/pose";
-import type { Body3DDiagnostics, RelativeDepthComparison, SpatialAngleComparison } from "../../types/capture-diagnostics";
+import type {
+  Body3DCoverage, Body3DDiagnostics, RelativeDepthComparison, SpatialAngleComparison, SpatialAngleCoverage, SpatialCoverage,
+} from "../../types/capture-diagnostics";
 import type { ReferenceScope } from "../../types/reference";
 import type { MatchStatus } from "../../types/matching";
 import { inFrame, matchPolicy, usableLandmark } from "../matching/match-policy";
@@ -13,6 +15,7 @@ const depthParts = [
   ["leftElbow", 13, 11], ["rightElbow", 14, 12], ["leftWrist", 15, 13], ["rightWrist", 16, 14],
   ["leftKnee", 25, 23], ["rightKnee", 26, 24], ["leftAnkle", 27, 25], ["rightAnkle", 28, 26],
 ] as const;
+const torsoJoints = [11, 12, 23, 24] as const;
 
 export function worldJoint(pose: PoseData, index: number): Vec3 | undefined {
   const image = pose.landmarks[index];
@@ -79,6 +82,18 @@ function spatialJoint(pose: PoseData, start: number, joint: number, end: number)
   return first && second ? degreesBetween(first, second) : undefined;
 }
 
+function landmarkConfidence(pose: PoseData, joints: readonly number[], defaultVisibility?: number) {
+  let confidence = 1;
+  for (const index of joints) {
+    const image = pose.landmarks[index];
+    const world = pose.worldLandmarks?.[index];
+    const visibility = image.visibility ?? defaultVisibility ?? world?.visibility;
+    if (visibility === undefined) return;
+    confidence = Math.min(confidence, visibility, image.presence ?? 1, world?.visibility ?? visibility, world?.presence ?? 1);
+  }
+  return confidence;
+}
+
 function spatialFeatures(pose: PoseData, indices?: readonly number[], scope?: ReferenceScope) {
   const angles: Record<string, number> = {};
   const directions: Record<string, Vec3> = {};
@@ -90,7 +105,7 @@ function spatialFeatures(pose: PoseData, indices?: readonly number[], scope?: Re
     if (angle !== undefined) angles[part] = angle;
   }
 
-  const torso = included(11, 12, 23, 24) ? torsoGeometry(pose) : undefined;
+  const torso = included(...torsoJoints) ? torsoGeometry(pose) : undefined;
   const axes = bodyAxes(torso);
   if (axes && torso) {
     for (const [part, start, end] of poseSegments) {
@@ -103,22 +118,51 @@ function spatialFeatures(pose: PoseData, indices?: readonly number[], scope?: Re
       const endpoint = worldJoint(pose, index);
       if (!endpoint) continue;
       const origin = included(parent) ? worldJoint(pose, parent) : undefined;
-      const confidence = Math.min(...[11, 12, 23, 24, index, ...(origin ? [parent] : [])].flatMap(i => {
-        const image = pose.landmarks[i];
-        const world = pose.worldLandmarks?.[i];
-        return [image.visibility ?? 0, image.presence ?? 1, world?.visibility ?? image.visibility ?? 0, world?.presence ?? 1];
-      }));
       depth[part] = {
         z: (endpoint[2] - torso.center[2]) / torso.length,
         segmentZ: origin ? (endpoint[2] - origin[2]) / torso.length : undefined,
-        confidence,
+        confidence: landmarkConfidence(pose, origin ? [...torsoJoints, index, parent] : [...torsoJoints, index], 0) ?? 0,
       };
     }
   }
   return { angles, directions, depth };
 }
 
-const targetFeatures = new WeakMap<PoseData, WeakMap<object, ReturnType<typeof spatialFeatures>>>();
+type TargetCoverage = Pick<SpatialCoverage, "target" | "excluded" | "targetCount" | "excludedCount">;
+
+function targetCoverage(parts: readonly string[], features: object, inScope: (part: string) => boolean): TargetCoverage {
+  const target: string[] = [];
+  const excluded: Record<string, "scope" | "reference-unavailable"> = {};
+  for (const part of parts) {
+    if (Object.hasOwn(features, part)) target.push(part);
+    else excluded[part] = inScope(part) ? "reference-unavailable" : "scope";
+  }
+  return {
+    target: Object.freeze(target), excluded: Object.freeze(excluded),
+    targetCount: target.length, excludedCount: parts.length - target.length,
+  };
+}
+
+function referenceFeatures(reference: PoseData, indices?: readonly number[], scope?: ReferenceScope) {
+  const features = spatialFeatures(reference, indices, scope);
+  const includes = (joints: readonly number[]) => !indices || joints.every(index => indices.includes(index));
+  const scopedJoints = poseAngles.filter(([part, start, joint, end]) =>
+    (!scope || scope.angles.includes(part)) && includes([start, joint, end])).map(([part]) => part);
+  const torsoIncluded = includes(torsoJoints);
+  const scopedSegments = poseSegments.filter(([part, start, end]) =>
+    torsoIncluded && (!scope || scope.segments.includes(part)) && includes([start, end])).map(([part]) => part);
+  const scopedDepth = depthParts.filter(([, index]) => torsoIncluded && includes([index])).map(([part]) => part);
+  return {
+    ...features,
+    coverage: {
+      joints: targetCoverage(poseAngles.map(([part]) => part), features.angles, part => scopedJoints.some(name => name === part)),
+      segments: targetCoverage(poseSegments.map(([part]) => part), features.directions, part => scopedSegments.some(name => name === part)),
+      cameraDepth: targetCoverage(depthParts.map(([part]) => part), features.depth, part => scopedDepth.some(name => name === part)),
+    },
+  };
+}
+
+const targetFeatures = new WeakMap<PoseData, WeakMap<object, ReturnType<typeof referenceFeatures>>>();
 const wholePose = {};
 
 function readTarget(reference: PoseData, key: object, indices?: readonly number[], scope?: ReferenceScope) {
@@ -129,53 +173,97 @@ function readTarget(reference: PoseData, key: object, indices?: readonly number[
   }
   let target = scopes.get(key);
   if (!target) {
-    target = spatialFeatures(reference, indices, scope);
+    target = referenceFeatures(reference, indices, scope);
     scopes.set(key, target);
   }
   return target;
 }
 
-function compareSpatial(reference: PoseData, current: PoseData | undefined, indices?: readonly number[], scope?: ReferenceScope): Body3DDiagnostics {
+function compareCoverage(target: TargetCoverage, measurements: object): SpatialCoverage {
+  const compared = target.target.filter(part => Object.hasOwn(measurements, part));
+  const unavailable = target.target.filter(part => !Object.hasOwn(measurements, part));
+  return {
+    ...target, compared, unavailable, comparedCount: compared.length, unavailableCount: unavailable.length,
+    ratio: target.targetCount ? compared.length / target.targetCount : undefined,
+    completeness: !target.targetCount ? "excluded" : !compared.length ? "unavailable" : unavailable.length ? "partial" : "complete",
+  };
+}
+
+function angleCoverage(target: TargetCoverage, measurements: Record<string, SpatialAngleComparison>): SpatialAngleCoverage {
+  const coverage = compareCoverage(target, measurements);
+  let mismatchedCount = 0;
+  let largestDifference: SpatialAngleCoverage["largestDifference"];
+  for (const [part, measurement] of Object.entries(measurements)) {
+    if (measurement.status === "not-matched") mismatchedCount++;
+    const ratio = Math.abs(measurement.errorDegrees) / measurement.toleranceDegrees;
+    if (!largestDifference || ratio > largestDifference.ratio) largestDifference = { part, ratio };
+  }
+  return {
+    ...coverage, mismatchedCount, matchedCount: coverage.comparedCount - mismatchedCount, largestDifference,
+    status: mismatchedCount ? "not-matched" : coverage.completeness === "complete" ? "matched" : "unavailable",
+  };
+}
+
+function compareSpatial(reference: PoseData, current: PoseData | undefined, indices?: readonly number[], scope?: ReferenceScope):
+  Body3DDiagnostics & { readonly coverage: Body3DCoverage } {
   const segments: Record<string, SpatialAngleComparison> = {};
   const joints: Record<string, SpatialAngleComparison> = {};
   const cameraDepth: Record<string, RelativeDepthComparison> = {};
   let largestDifference: Body3DDiagnostics["largestDifference"];
-  const add = (kind: "joint" | "segment", part: string, errorDegrees: number, toleranceDegrees: number, targetDegrees?: number, currentDegrees?: number) => {
-    const ratio = Math.abs(errorDegrees) / toleranceDegrees;
-    if (!largestDifference || ratio > largestDifference.ratio) largestDifference = { kind, part, ratio };
-    const destination = kind === "joint" ? joints : segments;
-    destination[part] = { targetDegrees, currentDegrees, errorDegrees, toleranceDegrees, status: ratio <= 1 ? "matched" : "not-matched" };
-  };
+  const target = readTarget(reference, scope ?? indices ?? wholePose, indices, scope);
+  let largestDepth: Body3DCoverage["cameraDepth"]["largestDifference"];
   if (current) {
-    const target = readTarget(reference, scope ?? indices ?? wholePose, indices, scope);
     const actual = spatialFeatures(current, indices, scope);
-    for (const [part, angle] of Object.entries(target.angles)) {
+    const add = (kind: "joint" | "segment", part: string, errorDegrees: number, toleranceDegrees: number,
+      points: readonly number[], targetDegrees?: number, currentDegrees?: number) => {
+      const ratio = Math.abs(errorDegrees) / toleranceDegrees;
+      if (!largestDifference || ratio > largestDifference.ratio) largestDifference = { kind, part, ratio };
+      const destination = kind === "joint" ? joints : segments;
+      const targetConfidence = landmarkConfidence(reference, points);
+      const currentConfidence = landmarkConfidence(current, points);
+      const confidence = targetConfidence !== undefined && currentConfidence !== undefined ? Math.min(targetConfidence, currentConfidence) : undefined;
+      destination[part] = {
+        targetDegrees, currentDegrees, errorDegrees, toleranceDegrees, confidence,
+        status: ratio <= 1 ? "matched" : "not-matched",
+      };
+    };
+    for (const [part, start, joint, end] of poseAngles) {
+      const angle = target.angles[part];
       const value = actual.angles[part];
-      if (value !== undefined) add("joint", part, angle - value, matchPolicy.depthJointDegrees, angle, value);
+      if (angle !== undefined && value !== undefined) add("joint", part, angle - value, matchPolicy.depthJointDegrees, [start, joint, end], angle, value);
     }
-    for (const [part, direction] of Object.entries(target.directions)) {
+    for (const [part, start, end] of poseSegments) {
+      const direction = target.directions[part];
       const value = actual.directions[part];
-      if (value) add("segment", part, degreesBetween(direction, value), matchPolicy.depthSegmentDegrees);
+      if (direction && value) add("segment", part, degreesBetween(direction, value), matchPolicy.depthSegmentDegrees, [...torsoJoints, start, end]);
     }
     for (const [part, depth] of Object.entries(target.depth)) {
       const value = actual.depth[part];
       if (!value) continue;
+      const error = depth.z - value.z;
       cameraDepth[part] = {
-        target: depth.z, current: value.z, error: depth.z - value.z,
+        target: depth.z, current: value.z, error,
         segmentError: depth.segmentZ === undefined || value.segmentZ === undefined ? undefined : depth.segmentZ - value.segmentZ,
         confidence: Math.min(depth.confidence, value.confidence),
       };
+      if (!largestDepth || Math.abs(error) > Math.abs(largestDepth.error)) largestDepth = { part, error };
     }
   }
-  const status = largestDifference ? largestDifference.ratio <= 1 ? "matched" : "not-matched" : "unavailable";
-  return { status, scope: scope?.kind, segments, joints, cameraDepth, evidence: "monocular-world-landmarks", largestDifference };
+  const coverage = {
+    joints: angleCoverage(target.coverage.joints, joints),
+    segments: angleCoverage(target.coverage.segments, segments),
+    cameraDepth: { ...compareCoverage(target.coverage.cameraDepth, cameraDepth), largestDifference: largestDepth },
+  };
+  const incomplete = Object.values(coverage).some(metric => metric.unavailableCount > 0);
+  const status = largestDifference && largestDifference.ratio > 1 ? "not-matched" :
+    largestDifference && !incomplete ? "matched" : "unavailable";
+  return { status, scope: scope?.kind, segments, joints, cameraDepth, coverage, evidence: "monocular-world-landmarks", largestDifference };
 }
 
-export function analyzeBody3D(reference: PoseData, current: PoseData | undefined, scope?: ReferenceScope): Body3DDiagnostics {
+export function analyzeBody3D(reference: PoseData, current: PoseData | undefined, scope?: ReferenceScope) {
   return compareSpatial(reference, current, scope?.joints, scope);
 }
 
 export function compareBodyLocal3D(reference: PoseData, current: PoseData, indices?: readonly number[]): MatchStatus {
-  const segments = Object.values(compareSpatial(reference, current, indices).segments);
-  return segments.length < 4 ? "unavailable" : segments.every(part => part.status === "matched") ? "matched" : "not-matched";
+  return compareSpatial(reference, current, indices).coverage.segments.status;
 }

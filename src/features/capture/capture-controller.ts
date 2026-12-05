@@ -8,6 +8,7 @@ import { bodyCompositionDistance } from "../guidance/guidance-engine";
 import { faceDirectionsMatch } from "../orientation/face-direction";
 import { compareOrientation } from "../orientation/orientation-analyzer";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
+import { autoShootPolicy, type AutoStopReason } from "./auto-shoot";
 import { estimateCaptureSharpness } from "./sharpness";
 
 const jpegQuality = 0.95;
@@ -56,7 +57,7 @@ function waitForNewFrame(video: HTMLVideoElement, time: number, deadline: number
       if (typeof video.requestVideoFrameCallback === "function") {
         frameCallback = video.requestVideoFrameCallback(() => {
           frameCallback = undefined;
-          finish(isActive());
+          poll();
         });
       } else {
         poll();
@@ -65,8 +66,11 @@ function waitForNewFrame(video: HTMLVideoElement, time: number, deadline: number
   });
 }
 
+export type ShutterCheck = (match: ReturnType<typeof evaluateAdaptiveMatch>, analysis?: FrameAnalysis) =>
+  "matched" | "near" | "near-movement" | AutoStopReason;
+
 export async function capturePhoto({
-  video, selection, mirror, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, onEyeRetry,
+  video, selection, mirror, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, shutterCheck, onShutterRetry, onRejected,
 }: {
   video: HTMLVideoElement;
   selection: ReferenceSelection;
@@ -76,7 +80,9 @@ export async function capturePhoto({
   analyze: (frame: HTMLCanvasElement) => PoseData | undefined;
   acceptFrame?: (match: ReturnType<typeof evaluateAdaptiveMatch>, pose?: PoseData) => boolean;
   analyzeFrame?: (frame: HTMLCanvasElement) => FrameAnalysis | undefined;
-  onEyeRetry?: (waiting: boolean) => void;
+  shutterCheck?: ShutterCheck;
+  onRejected?: (reason: AutoStopReason) => void;
+  onShutterRetry?: (waiting: boolean) => void;
   acceptAnalysis?: (match: ReturnType<typeof evaluateAdaptiveMatch>, analysis?: FrameAnalysis) => boolean;
 }): Promise<CaptureResult | undefined> {
   if (signal.aborted) return;
@@ -87,34 +93,58 @@ export async function capturePhoto({
   frame.height = video.videoHeight;
   const frameContext = contextFor(frame);
   const { reference, mode } = selection;
-  const automatic = !!(acceptFrame || acceptAnalysis);
+  const automatic = !!(acceptFrame || acceptAnalysis || shutterCheck);
   const deadline = performance.now() + adaptiveCapturePolicy.eyeRetryMs;
   let frameAtMs = capturedAtMs;
   let previous: FrameAnalysis | undefined;
   let previousAt = performance.now();
+  let retryReason: AutoStopReason | undefined;
   let analysis: FrameAnalysis | undefined;
   let match: ReturnType<typeof evaluateAdaptiveMatch>;
+  const reject = (reason: AutoStopReason): undefined => {
+    if (!signal.aborted && !document.hidden) onRejected?.(reason);
+    return undefined;
+  };
   while (true) {
     const videoTime = video.currentTime;
     const startedAt = performance.now();
     frameContext.drawImage(video, 0, 0);
     analysis = analyzeFrame ? analyzeFrame(frame) : { pose: analyze(frame) };
     match = evaluateAdaptiveMatch(selection, analysis);
-    if (signal.aborted || (automatic && (document.hidden || analysis?.multipleSubjects))) return;
+    if (signal.aborted || (automatic && document.hidden)) return;
+    if (automatic && (analysis?.multipleSubjects || performance.now() - startedAt >= adaptiveCapturePolicy.maxSampleGapMs)) {
+      return reject("analysis");
+    }
     if (acceptFrame && !acceptFrame(match, analysis?.pose)) return;
     if (acceptAnalysis && !acceptAnalysis(match, analysis)) return;
-    if (automatic && performance.now() - startedAt >= adaptiveCapturePolicy.maxSampleGapMs) return;
-    if (previous && (!analysis || startedAt - previousAt >= adaptiveCapturePolicy.maxSampleGapMs ||
-        !stableAdaptiveFrame(selection, previous, analysis) || performance.now() >= deadline)) return;
-    if (!automatic || !match.settings.eyes || match.eyes === "matched") {
-      if (previous) onEyeRetry?.(false);
+
+    const verdict = shutterCheck?.(match, analysis) ?? "matched";
+    if (verdict !== "matched" && verdict !== "near" && verdict !== "near-movement") return reject(verdict);
+    if (previous && (!analysis || startedAt - previousAt >= adaptiveCapturePolicy.maxSampleGapMs)) return reject("analysis");
+    let retryMovement = verdict === "near-movement";
+    if (previous && analysis && !stableAdaptiveFrame(selection, previous, analysis)) {
+      if (!shutterCheck || !stableAdaptiveFrame(selection, previous, analysis, autoShootPolicy.nearMatchMultiplier)) {
+        return reject("movement");
+      }
+      retryMovement = true;
+    }
+    const needsAlignment = verdict === "near" || (!!shutterCheck && !match.autoShootMatch);
+    const needsEyes = automatic && match.settings.eyes && match.eyes !== "matched";
+    const waitingFor = retryMovement ? "movement" : needsAlignment ? "alignment" : needsEyes ? "eyes" : undefined;
+    if (automatic && performance.now() >= deadline) return reject(waitingFor ?? retryReason ?? "analysis");
+    if (!waitingFor) {
+      if (previous) onShutterRetry?.(false);
       break;
     }
-    onEyeRetry?.(true);
+    onShutterRetry?.(true);
     previous = analysis;
     previousAt = startedAt;
-    if (!await waitForNewFrame(video, videoTime, deadline, signal)) return;
-    if (video.videoWidth !== frame.width || video.videoHeight !== frame.height) return;
+    retryReason = waitingFor;
+    const freshUntil = startedAt + adaptiveCapturePolicy.maxSampleGapMs;
+    if (!await waitForNewFrame(video, videoTime, Math.min(deadline, freshUntil), signal)) {
+      return reject(canCapture(video) && deadline <= freshUntil ? retryReason : "analysis");
+    }
+    if (video.videoWidth !== frame.width || video.videoHeight !== frame.height) return reject("analysis");
     frameAtMs = Date.now();
   }
   const pose = analysis?.multipleSubjects ? undefined : analysis?.pose;

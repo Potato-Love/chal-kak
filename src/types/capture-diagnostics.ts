@@ -29,6 +29,7 @@ export interface SpatialAngleComparison {
   readonly errorDegrees: number;
   readonly toleranceDegrees: number;
   readonly status: Exclude<MatchStatus, "unavailable">;
+  readonly confidence?: number;
 }
 
 export interface RelativeDepthComparison {
@@ -41,6 +42,35 @@ export interface RelativeDepthComparison {
   readonly confidence?: number;
 }
 
+export interface SpatialCoverage {
+  /** Target membership is determined from the reference, independently of live evidence. */
+  readonly target: readonly string[];
+  readonly compared: readonly string[];
+  readonly unavailable: readonly string[];
+  readonly excluded: Readonly<Record<string, "scope" | "reference-unavailable">>;
+  readonly targetCount: number;
+  readonly comparedCount: number;
+  readonly unavailableCount: number;
+  readonly excludedCount: number;
+  readonly ratio?: number;
+  readonly completeness: "complete" | "partial" | "unavailable" | "excluded";
+}
+
+export interface SpatialAngleCoverage extends SpatialCoverage {
+  readonly matchedCount: number;
+  readonly mismatchedCount: number;
+  readonly status: MatchStatus;
+  readonly largestDifference?: { readonly part: string; readonly ratio: number };
+}
+
+export interface Body3DCoverage {
+  readonly joints: SpatialAngleCoverage;
+  readonly segments: SpatialAngleCoverage;
+  readonly cameraDepth: SpatialCoverage & {
+    readonly largestDifference?: { readonly part: string; readonly error: number };
+  };
+}
+
 export interface Body3DDiagnostics {
   readonly status: MatchStatus;
   readonly scope?: "full" | "partial" | "single-limb";
@@ -49,6 +79,8 @@ export interface Body3DDiagnostics {
   readonly cameraDepth: Readonly<Record<string, RelativeDepthComparison>>;
   readonly evidence: "monocular-world-landmarks";
   readonly largestDifference?: { readonly kind: "joint" | "segment"; readonly part: string; readonly ratio: number };
+  /** Older snapshots may omit per-metric coverage. */
+  readonly coverage?: Body3DCoverage;
 }
 
 export interface CaptureDiagnostics extends DirectionAssessment {

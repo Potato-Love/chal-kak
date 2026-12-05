@@ -5,9 +5,10 @@ import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference
 import type { MatchStatus } from "../../../types/matching";
 import { guideFrame } from "../../composition/composition-matcher";
 import {
-  adaptiveAutoSample, buildAdaptiveGuidance, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame, sustainedEyeIssue,
+  adaptiveAutoSample, autoFrameAlignment, buildAdaptiveGuidance, stampGuidanceObservations, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame, sustainedEyeIssue,
 } from "../../guidance/adaptive-match";
-import { captureVoiceCue } from "../../guidance/capture-feedback";
+import { captureRejectionText, captureVoiceCue } from "../../guidance/capture-feedback";
+import type { AutoStopReason } from "../../capture/auto-shoot";
 import { usableLandmark } from "../../matching/match-policy";
 import { poseAngles, poseSegments } from "../../pose/pose-matcher";
 import { useLivePose } from "../use-live-pose";
@@ -35,7 +36,7 @@ interface GuideProps {
   paused: boolean;
   voiceEnabled: boolean;
   capturing: boolean;
-  autoRejected: boolean;
+  autoRejected?: AutoStopReason;
   updateVoice: (cue?: VoiceCue) => void;
   stopVoice: () => void;
   onLiveAnalysis: (analysis?: FrameAnalysis, sampledAt?: number) => void;
@@ -59,9 +60,10 @@ function CameraGuideAttempt({
   const { mode, reference } = selection;
   const compositionMode = mode === "full-composition";
   const faceOnly = reference.kind === "face-only";
-  const stable = useCallback((a: FrameAnalysis, b: FrameAnalysis) => stableAdaptiveFrame(selection, a, b), [selection]);
-  const { countdown, feedback, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, stable);
-  const guidance = useGuidanceCue(countdown !== null || paused || capturing, mirror);
+  const stable = useCallback((a: FrameAnalysis, b: FrameAnalysis, multiplier?: number) => stableAdaptiveFrame(selection, a, b, multiplier), [selection]);
+  const { countdown, feedback, rejection, observe } = useAutoShoot(autoEnabled && !paused, onAutoCapture, stable);
+  const guidance = useGuidanceCue(countdown !== null || paused || capturing, mirror,
+    `${reference.id}:${selection.selectedAtMs}:${mode}:${selection.faceSettings?.direction}:${selection.faceSettings?.eyes}`);
   const [evaluation, setEvaluation] = useState<{
     frame: FrameAnalysis;
     match: ReturnType<typeof evaluateAdaptiveMatch>;
@@ -88,17 +90,20 @@ function CameraGuideAttempt({
     eyeMismatch.current = observeEyeCue(eyeMismatch.current, match, faceTime ?? sampledAt);
     const sustained = sustainedEyeIssue(eyeMismatch.current);
     setEvaluation({ frame: analysis, match, eyeNeedsCorrection: sustained });
-    const autoSample = adaptiveAutoSample(match, sustained, faceTime, lastAutoFace.current);
-    if (autoSample === "reset") {
+    const alignment = sustained ? "eyes" : autoFrameAlignment(selection, match);
+    if (alignment !== "matched" && alignment !== "near") {
       lastAutoFace.current = undefined;
-      observe(undefined, sampledAt, sustained);
-    } else if (autoSample === "observe") {
-      lastAutoFace.current = faceTime;
-      observe(analysis, sampledAt);
+      observe(undefined, sampledAt, alignment);
+    } else if (adaptiveAutoSample(match, sustained, faceTime, lastAutoFace.current, alignment === "near") === "observe") {
+      if (faceTime !== undefined) lastAutoFace.current = faceTime;
+      observe(analysis, sampledAt, alignment);
     }
     if (paused || capturing || countdown !== null) return;
-    guidance.sample(buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained,
-      autoEnabled && match.autoShootMatch && !sustained), sampledAt);
+    const candidates = buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained,
+      autoEnabled && match.autoShootMatch && !sustained);
+    const dimensions = videoRef.current && `${videoRef.current.videoWidth}:${videoRef.current.videoHeight}`;
+    guidance.sample(stampGuidanceObservations(candidates, analysis, faceOnly, performance.now()),
+      sampledAt, dimensions ?? "");
   });
   useImperativeHandle(analysisRef, () => frame => analyze.current?.(frame), [analyze]);
   const current = live.phase === "tracking" ? live.analysis : undefined;
@@ -106,7 +111,10 @@ function CameraGuideAttempt({
   const match = evaluated?.match ?? evaluateAdaptiveMatch(selection, current);
   const ready = !evaluated?.eyeNeedsCorrection && (!wantsFace || current?.faceSampledAt !== undefined);
   const eligibleMatch = ready && (autoEnabled ? match.autoShootMatch : match.status === "matched");
-  const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, feedback, autoRejected);
+  const rejectionReason = autoRejected ?? rejection;
+  // Keep the same one-shot announcement across a brief pause of this countdown.
+  const voiceFeedback = feedback === "settling" && countdown !== null ? "countdown" : feedback;
+  const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, voiceFeedback, rejectionReason);
   const correction = !statusCue?.interrupt && live.phase === "tracking" && !capturing &&
     (!guidance.cue?.advisory || !autoEnabled || !eligibleMatch) ? guidance.cue : undefined;
   const speechCue = correction
@@ -128,8 +136,8 @@ function CameraGuideAttempt({
     ...poseAngles.filter(([key]) => scope.angles.includes(key)).flatMap(([, a, b, c]) => [[a, b], [b, c]]),
   ] : connections;
   const visual = correction?.visual;
-  const geometry = visual && correctionGeometry(visual, match, mirror);
-  const faceGuideEyeLine = (compositionMode ? match.targetFace : match.currentFace)?.eyeLine;
+  const geometry = visual && correctionGeometry(visual, match, mirror, match.axes);
+  const faceGuideEyeLine = match.faceDirection === "matched" && !geometry?.facePlane ? match.currentFace?.eyeLine : undefined;
   const targetEyeLine = match.targetFace?.eyeLine;
   const color = match.pose === "matched" ? "#6ee7a5" : "#facc62";
 
@@ -178,7 +186,8 @@ function CameraGuideAttempt({
       </svg>
       {visual && geometry && (
         <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${width} ${height}`}>
-          <ActiveCorrectionGuide key={correction.key} visual={visual} geometry={geometry} advisory={!!correction.advisory} />
+          <ActiveCorrectionGuide key={correction.key} visual={visual} geometry={geometry}
+            advisory={!!correction.advisory} progress={guidance.normalizedError} />
         </svg>
       )}
       {countdown !== null && (
@@ -187,14 +196,16 @@ function CameraGuideAttempt({
           style={{ position: "absolute", inset: "0", display: "grid", placeItems: "center", pointerEvents: "none" }}
         >
           <span style={{ borderRadius: "2rem", background: "rgba(0,0,0,.8)", color: "white", padding: "0.75rem 1.25rem", fontSize: "1.25rem", fontWeight: 600 }}>
-            자동 촬영 {countdown}초
+            {feedback === "settling" ? "자세 확인 중" : `자동 촬영 ${countdown}초`}
           </span>
         </div>
       )}
       {correction && (
         <div className="pointer-events-none absolute inset-x-3 top-4 flex justify-center">
-          <p data-testid="guidance-cue" data-cue-key={correction.key} className="max-w-full rounded-3xl bg-black/75 px-4 py-2 text-center text-sm font-semibold text-white">
+          <p data-testid="guidance-cue" data-cue-key={correction.key} data-correction-progress={guidance.status} className="max-w-full rounded-3xl bg-black/75 px-4 py-2 text-center text-sm font-semibold text-white">
             {correction.text}
+            {guidance.status === "near" && <span className="block text-xs font-normal text-white/80">목표에 가까워요.</span>}
+            {guidance.status === "improving" && <span className="block text-xs font-normal text-white/80">오차가 줄고 있어요.</span>}
           </p>
         </div>
       )}
@@ -208,6 +219,7 @@ function CameraGuideAttempt({
               <button type="button" onClick={onRetry} className="min-h-11 px-2 underline">분석 다시 시도</button>
             </>
           )}
+          {rejectionReason && <span role="status">{captureRejectionText[rejectionReason]}</span>}
           {faceFailed && live.phase !== "error" && (
             <>
               <span role="alert">얼굴 분석을 실행하지 못했습니다.</span>

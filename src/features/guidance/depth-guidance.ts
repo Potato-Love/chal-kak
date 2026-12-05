@@ -21,8 +21,10 @@ export function depthCues(spatial: Body3DDiagnostics, torso: DirectionAssessment
   return depthTargets.flatMap<GuidanceAction>(([part, index, label, segment, joint]) => {
     const depth = spatial.cameraDepth[part];
     const segmentResult = spatial.segments[segment];
-    // The same local limb must support the Z discrepancy independently of full-body translation.
-    if (!depth || !segmentResult || (segmentResult.status !== "not-matched" && spatial.joints[joint]?.status !== "not-matched") ||
+    const corroborated = [segmentResult, spatial.joints[joint]].some(result =>
+      result?.status === "not-matched" && (result.confidence ?? 0) >= depthGuidePolicy.minConfidence);
+    // The same local limb must support the Z discrepancy with independently reliable geometry.
+    if (!depth || !segmentResult || !corroborated ||
         (depth.confidence ?? 0) < depthGuidePolicy.minConfidence || Math.abs(depth.error) < depthGuidePolicy.minDepthDelta ||
         depth.segmentError === undefined || Math.abs(depth.segmentError) < depthGuidePolicy.minSegmentDelta ||
         Math.sign(depth.error) !== Math.sign(depth.segmentError)) return [];

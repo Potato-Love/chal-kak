@@ -1,17 +1,54 @@
 import type { GuidanceGeometry, GuidanceVisual, GuideBounds, GuideLine, GuidePoint } from "../../types/guidance";
+import type { FaceAxis, FaceAxisComparison } from "../../types/face";
 import type { CompositionData, Landmark } from "../../types/pose";
 import { guideFrame } from "../composition/composition-matcher";
 import type { evaluateAdaptiveMatch } from "../guidance/adaptive-match";
 import { inFrame, usableLandmark } from "../matching/match-policy";
 
-type GuideMatch = Pick<ReturnType<typeof evaluateAdaptiveMatch>, "body" | "currentFace" | "targetFace" | "currentBounds" | "targetBounds">;
+type FaceAxes = Readonly<Partial<Record<FaceAxis, FaceAxisComparison>>>;
+type GuideMatch = Pick<ReturnType<typeof evaluateAdaptiveMatch>, "body" | "currentFace" | "targetFace" | "currentBounds" | "targetBounds">
+  & { axes?: FaceAxes };
+type FacePlane = {
+  readonly radiusX: number;
+  readonly radiusY: number;
+  readonly rotateDegrees: number;
+  readonly currentPath: string;
+  readonly targetPath: string;
+  readonly errorRatio: number;
+};
+export type CorrectionGeometry = GuidanceGeometry & { readonly facePlane?: FacePlane; readonly faceErrorRatio?: number };
 const { width, height } = guideFrame;
 const center = { x: width / 2, y: height / 2 };
 const within = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const midpoint = (a: GuidePoint, b: GuidePoint): GuidePoint => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const length = (a: GuidePoint, b: GuidePoint) => Math.hypot(b.x - a.x, b.y - a.y);
 
-export function correctionGeometry(visual: GuidanceVisual, match: GuideMatch, mirror: boolean): GuidanceGeometry | undefined {
+function facePlane(
+  axis: "yawProxy" | "pitchProxy", measurement: FaceAxisComparison, area: GuideBounds, eyeLine: GuideLine, mirror: boolean,
+): FacePlane | undefined {
+  const { current, target, error, tolerance } = measurement;
+  if (current === undefined || error === undefined || ![current, target, error, tolerance].every(Number.isFinite) || tolerance <= 0) return;
+  const radiusX = within((area.right - area.left) * .39, 14, 51);
+  const radiusY = within((area.bottom - area.top) * .37, 16, 64);
+  const [first, last] = eyeLine;
+  // The eye line is unoriented. Compute roll after display reflection, and keep the local right axis pointing right.
+  const eyeAngle = Math.atan2(last.y - first.y, last.x - first.x) * 180 / Math.PI;
+  const rotateDegrees = ((eyeAngle + 270) % 180) - 90;
+  // Keep sign and ordering even at large proxy values while bounding the visual offset.
+  const compress = (value: number) => value / Math.hypot(1, value);
+  const path = (value: number) => {
+    if (axis === "yawProxy") {
+      const bend = compress(value * (mirror ? -3 : 3)) * .78 * radiusX;
+      return `M ${bend * .33} ${-radiusY} Q ${bend * 1.36} 0 ${bend * .33} ${radiusY}`;
+    }
+    // The neutral position only places the schematic latitude on the ellipsoid. It is not an angle or match criterion.
+    const rise = compress((value - .22) * 5) * .70 * radiusY;
+    return `M ${-radiusX} ${rise * .37} Q 0 ${rise * 1.45} ${radiusX} ${rise * .37}`;
+  };
+  return { radiusX, radiusY, rotateDegrees, currentPath: path(current), targetPath: path(target), errorRatio: Math.abs(error) / tolerance };
+}
+
+export function correctionGeometry(visual: GuidanceVisual, match: GuideMatch, mirror: boolean, faceAxes = match.axes): CorrectionGeometry | undefined {
   // Directions arrive in display coordinates. Only landmark positions are reflected here.
   const pixel = ({ x, y }: GuidePoint): GuidePoint => ({ x: (mirror ? 1 - x : x) * width, y: y * height });
   const joint = (index: number) => {
@@ -90,16 +127,25 @@ export function correctionGeometry(visual: GuidanceVisual, match: GuideMatch, mi
       const middle = { x: eyes.x, y: (area.top + area.bottom) / 2 };
       const size = sizing(area.right - area.left);
       if (visual.kind === "eyes") return { anchor: eyes, size };
-      if (visual.kind === "face-yaw") return { anchor: { x: middle.x, y: Math.min(height - 30, area.bottom) }, size };
-      if (visual.kind === "face-pitch") return { anchor: { x: within(area.right + 10, 24, width - 26), y: area.bottom - 10 }, size };
+      const axis = visual.kind === "face-yaw" ? "yawProxy" : visual.kind === "face-pitch" ? "pitchProxy" : "rollDegrees";
+      const comparison = faceAxes?.[axis];
+      if (comparison?.status !== "not-matched" || !Number.isFinite(comparison.current)) return;
+      if (visual.kind === "face-yaw" || visual.kind === "face-pitch") {
+        const plane = facePlane(visual.kind === "face-yaw" ? "yawProxy" : "pitchProxy", comparison, area, currentLine, mirror);
+        if (!plane) return;
+        return {
+          anchor: middle, size, facePlane: plane,
+          bounds: area,
+        };
+      }
       const target = match.targetFace && line(...match.targetFace.eyeLine);
       const span = target && length(...target);
-      if (!target || !span) return { anchor: eyes, size, currentLine };
+      if (!target || !span || comparison.error === undefined || comparison.tolerance <= 0) return;
       const scale = length(...currentLine) / (2 * span);
       const dx = (target[1].x - target[0].x) * scale;
       const dy = (target[1].y - target[0].y) * scale;
       return {
-        anchor: eyes, size, currentLine,
+        anchor: eyes, size, currentLine, faceErrorRatio: Math.abs(comparison.error) / comparison.tolerance,
         targetLine: [{ x: eyes.x - dx, y: eyes.y - dy }, { x: eyes.x + dx, y: eyes.y + dy }],
       };
     }

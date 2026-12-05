@@ -2,6 +2,16 @@
   filter: drop-shadow(0 1px 2px rgb(0 0 0 / 85%));
 }
 
+[data-face-plane] [data-target-axis],
+[data-kind="face-roll"] [data-target-axis] {
+  stroke: white;
+  stroke-opacity: .9;
+}
+
+[data-face-emphasis] {
+  transition: opacity 125ms cubic-bezier(.23, 1, .32, 1);
+}
+
 [data-depth-pulse] {
   transform-box: fill-box;
   transform-origin: center;
@@ -24,6 +34,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  [data-face-emphasis] {
+    transition: none;
+  }
+
   [data-depth-pulse] {
     display: none;
     animation: none;

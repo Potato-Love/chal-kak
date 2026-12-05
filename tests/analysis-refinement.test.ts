@@ -138,6 +138,7 @@ describe("eye gate and advisory diagnostics", () => {
     run([2920, 3100, 3280, 3460, 3640], mismatch);
     expect(countdown).toBeNull();
     expect(adaptiveAutoSample(ready, false, 500, 500)).toBe("wait");
+    expect(adaptiveAutoSample({ ...ready, autoShootMatch: false }, false, 500, 500, true)).toBe("observe");
     expect(adaptiveAutoSample(ready, false, undefined)).toBe("wait");
   });
 
