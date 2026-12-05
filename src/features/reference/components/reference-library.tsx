@@ -6,6 +6,7 @@ import type { CaptureMode } from "../../../types/capture";
 import { PrivateGallery } from "../../gallery/components/private-gallery";
 import { useCaptureSession } from "../../session/capture-session-provider";
 import { LibraryBottomNav, type LibraryTab } from "./library-bottom-nav";
+import { LibraryLayout } from "./library-layout";
 import { PublicReferenceCards } from "./public-reference-cards";
 import { ReferencePreviewDialog } from "./reference-preview-dialog";
 import { SavedReferenceRelations } from "./saved-reference-relations";
@@ -83,8 +84,26 @@ export function ReferenceLibrary({ initialTab = "public" }: { initialTab?: Libra
   }
 
   return (
-    <div className="flex h-dvh flex-col bg-white text-neutral-950 scheme-light">
-      <main ref={content} className="mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col gap-8 overflow-y-auto scroll-py-2 px-[7.5%] pt-[max(clamp(2rem,9dvh,4.5rem),env(safe-area-inset-top))] pb-10 sm:px-9">
+    <>
+      <LibraryLayout
+        contentRef={content}
+        navigation={
+          <LibraryBottomNav
+            tab={tab}
+            disabled={pending || checkingAccount}
+            onTabChange={nextTab => {
+              if (nextTab === tab) return;
+              if (nextTab === "my-photos" && account.status !== "signed-in") {
+                router.push(`/login?nextTab=${nextTab}`);
+                return;
+              }
+              content.current?.scrollTo(0, 0);
+              setTab(nextTab);
+              if (nextTab === "saved") setSavedOpened(true);
+            }}
+          />
+        }
+      >
         <h1 className="text-xl leading-tight font-semibold">{headings[tab]}</h1>
         {tab === "public" && <PublicReferenceCards disabled={libraryDisabled} choose={openPreview} />}
         {tab === "saved" && !checkingAccount && (
@@ -109,21 +128,7 @@ export function ReferenceLibrary({ initialTab = "public" }: { initialTab?: Libra
           </div>
         )}
         {tab === "my-photos" && <PrivateGallery onChooseReference={openPreview} />}
-      </main>
-      <LibraryBottomNav
-        tab={tab}
-        disabled={pending || checkingAccount}
-        onTabChange={nextTab => {
-          if (nextTab === tab) return;
-          if (tab === "public" && nextTab !== "public" && account.status !== "signed-in") {
-            router.push(`/login?nextTab=${nextTab}`);
-            return;
-          }
-          content.current?.scrollTo(0, 0);
-          setTab(nextTab);
-          if (nextTab === "saved") setSavedOpened(true);
-        }}
-      />
+      </LibraryLayout>
       {currentPreview && (
         <ReferencePreviewDialog
           label={currentPreview.label}
@@ -137,6 +142,6 @@ export function ReferenceLibrary({ initialTab = "public" }: { initialTab?: Libra
           onStart={(mode, image) => { void select(mode, image); }}
         />
       )}
-    </div>
+    </>
   );
 }

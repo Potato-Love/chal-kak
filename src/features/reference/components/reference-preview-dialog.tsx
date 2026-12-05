@@ -88,7 +88,7 @@ export function ReferencePreviewDialog({
         event.preventDefault();
         close();
       }}
-      className="fixed inset-0 m-auto h-dvh max-h-dvh w-full max-w-lg overflow-y-auto bg-white text-neutral-950 scheme-light backdrop:bg-neutral-950/20"
+      className={"fixed inset-0 m-auto h-dvh max-h-dvh w-full max-w-lg overflow-y-auto bg-white text-neutral-950 scheme-light backdrop:bg-neutral-950/20 library-preview-motion"}
     >
       <div className="flex min-h-full flex-col gap-3 px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
         <header className="grid grid-cols-[2.75rem_1fr_2.75rem] items-center">

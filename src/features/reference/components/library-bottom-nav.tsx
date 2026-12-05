@@ -16,7 +16,7 @@ const iconPaths: Record<Destination, string> = {
   account: "M16 7a4 4 0 1 0-8 0 4 4 0 0 0 8 0ZM4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
 };
 
-const destinationStyle = "flex min-h-12 items-center justify-center rounded-sm text-neutral-500 outline-offset-[-4px] focus-visible:outline-2 focus-visible:outline-neutral-900";
+const destinationStyle = "relative flex min-h-12 items-center justify-center rounded-sm text-neutral-500 outline-offset-[-4px] focus-visible:outline-2 focus-visible:outline-neutral-900 library-destination-motion";
 
 function DestinationIcon({ destination }: { destination: Destination }) {
   return (
@@ -38,7 +38,14 @@ export function LibraryBottomNav(props: LibraryBottomNavProps) {
   return (
     <nav aria-label="하단 메뉴"
       className="relative shrink-0 bg-white pb-[env(safe-area-inset-bottom)] border-t border-neutral-100 shadow-[0_-2px_5px_rgba(0,0,0,0.04)]">
-      <div className="mx-auto grid w-[min(100%,19rem)] grid-cols-4">
+      <div className="relative mx-auto grid w-[min(100%,19rem)] grid-cols-4">
+        <span
+          aria-hidden="true"
+          className={"pointer-events-none absolute inset-y-0 left-0 grid w-1/4 place-items-center library-indicator-motion"}
+          style={{ transform: `translateX(${Object.keys(iconPaths).indexOf(tab) * 100}%)` }}
+        >
+          <span className="h-8 w-11 rounded-full bg-neutral-100" />
+        </span>
         {destinations.map(({ id, label }) => props.tab === "account" ? (
           <Link key={id} href={id === "public" ? "/" : `/?tab=${id}`} aria-label={label} className={destinationStyle}>
             <DestinationIcon destination={id} />

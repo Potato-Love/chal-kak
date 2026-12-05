@@ -253,7 +253,11 @@ export function AccountPanel() {
       {account.status === "checking" && <AccountSkeleton />}
       {account.status === "signed-out" && authForm === "home" && (
         <section aria-label="계정 시작" className="flex flex-col gap-3 rounded-xl border border-neutral-200 p-5">
-          <p className="text-sm text-neutral-600">촬영 사진과 저장한 레퍼런스를 계정에서 볼 수 있어요.</p>
+          <p className="text-sm text-neutral-600">
+            {returnToLibraryTab
+              ? `로그인하면 선택한 ‘${nextTab === "saved" ? "저장된 레퍼런스" : "내 사진"}’ 탭으로 이동해요.`
+              : "촬영 사진과 저장한 레퍼런스를 계정에서 볼 수 있어요."}
+          </p>
           <button type="button" onClick={() => changeAuthForm("login")}
             className="min-h-11 rounded-lg bg-neutral-800 px-4 text-sm font-medium text-white">로그인</button>
           <button type="button" onClick={() => changeAuthForm("signup")}

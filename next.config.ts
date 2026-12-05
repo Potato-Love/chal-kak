@@ -1,10 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  devIndicators: false,
   ...(process.env.CHALKAK_DEV_ORIGIN ? {
     allowedDevOrigins: [process.env.CHALKAK_DEV_ORIGIN],
-    devIndicators: false,
   } : {}),
   cacheComponents: true,
   partialPrefetching: true,

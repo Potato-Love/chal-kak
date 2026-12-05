@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { CaptureSessionProvider } from "@/features/session/capture-session-provider";
 import "./globals.css";
+import "./library-motion.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
