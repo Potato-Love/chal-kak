@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaptureResult } from "../../../types/capture";
 import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference";
-import { autoShootPolicy, isCaptureReady, type AutoStopReason } from "../../capture/auto-shoot";
+import { autoShootPolicy, type AutoStopReason } from "../../capture/auto-shoot";
 import { canCapture, capturePhoto, type ShutterCheck } from "../../capture/capture-controller";
 import { adaptiveCapturePolicy, autoFrameAlignment, evaluateAdaptiveMatch, faceComparisonSettings, stableAdaptiveFrame } from "../../guidance/adaptive-match";
 import { useVoiceGuidance } from "../../guidance/voice-guidance";
@@ -221,10 +221,10 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     const shutterCheck: ShutterCheck | undefined = automatic ? (match, analysis) => {
       if (!analysis) return "analysis";
       const alignment = autoFrameAlignment(selection, match);
-      if (!isCaptureReady(alignment) && alignment !== "near") return alignment;
+      if (alignment !== "matched" && alignment !== "near") return alignment;
       const stable = (factor: number) => stableAdaptiveFrame(selection, automatic.sample, analysis, factor) &&
         stableAdaptiveFrame(selection, automatic.anchor, analysis, factor);
-      if (isCaptureReady(alignment) && stable(1)) return alignment;
+      if (alignment === "matched" && stable(1)) return alignment;
       return stable(autoShootPolicy.nearMatchMultiplier) ? (alignment === "near" ? "near" : "near-movement") : "movement";
     } : undefined;
     pendingCapture.current = pending;
@@ -241,7 +241,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           pending.checkRetry = waiting && shutterCheck ? (analysis, sampledAt) => {
             if (sampledAt === undefined || performance.now() - sampledAt >= adaptiveCapturePolicy.maxSampleGapMs) return "analysis";
             const check = shutterCheck(evaluateAdaptiveMatch(selection, analysis), analysis);
-            return check === "near-movement" || isCaptureReady(check) || check === "near" ? undefined : check;
+            return check === "near-movement" || check === "matched" || check === "near" ? undefined : check;
           } : undefined;
         },
       });

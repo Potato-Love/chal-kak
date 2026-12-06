@@ -7,7 +7,6 @@ export const autoShootPolicy = {
   countdownMs: 2_000,
   maxSampleGapMs: 500,
   wobbleGraceMs: 250,
-  preferExactMs: 400,
   nearMatchMultiplier: 1.2,
   maxCommonTravelRatio: 0.08,
   maxCompositionCommonTravelRatio: 0.06,
@@ -70,11 +69,7 @@ export interface StableWindow<T> {
 }
 
 export type AutoStopReason = "movement" | "alignment" | "analysis" | "eyes";
-export type CaptureAlignment = "matched" | "acceptable" | "near" | AutoStopReason;
-
-export function isCaptureReady(alignment: CaptureAlignment): alignment is "matched" | "acceptable" {
-  return alignment === "matched" || alignment === "acceptable";
-}
+export type CaptureAlignment = "matched" | "near" | AutoStopReason;
 
 type Stability<T> = (a: T, b: T, multiplier?: number) => boolean;
 
@@ -100,7 +95,7 @@ export function advanceAutoShoot<T>(
   const stable = typeof stability === "function" ? stability :
     (a: T, b: T, multiplier?: number) => isPoseStable(a as PoseData, b as PoseData, stability, undefined, 0, multiplier);
   const stopped = (reason: AutoStopReason): AutoShootStep<T> => ({ window: null, countdown: null, shouldCapture: false, reason });
-  if (alignment !== "acceptable" && alignment !== "matched" && alignment !== "near") return stopped(alignment);
+  if (alignment !== "matched" && alignment !== "near") return stopped(alignment);
   if (pose === undefined || (window && sampledAt <= window.sampledAt)) return stopped("analysis");
   if (window && sampledAt - window.sampledAt >= autoShootPolicy.maxSampleGapMs) return stopped("analysis");
 

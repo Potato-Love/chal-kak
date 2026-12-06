@@ -5,7 +5,7 @@ import type { MatchStatus } from "../../types/matching";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { autoShootPolicy, isPoseStable, type CaptureAlignment } from "../capture/auto-shoot";
 import { compositionErrorsWithin, guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } from "../composition/composition-matcher";
-import { assessmentStatus, captureMatchTolerance, inFrame, isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, requiredMatchStatus, segmentAngleTolerance, withinAngleTolerance } from "../matching/match-policy";
+import { assessmentStatus, inFrame, isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, requiredMatchStatus, segmentAngleTolerance, withinAngleTolerance } from "../matching/match-policy";
 import { requiredPoseJoints } from "../pose/pose-matcher";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
 import { depthCues } from "./depth-guidance";
@@ -50,17 +50,11 @@ export function adaptiveAutoSample(
   settings: Pick<ReturnType<typeof evaluateAdaptiveMatch>, "settings">["settings"],
   alignment: CaptureAlignment, faceTime?: number, lastFaceTime?: number,
 ): "reset" | "wait" | "observe" {
-  if (alignment !== "matched" && alignment !== "acceptable" && alignment !== "near") return "reset";
+  if (alignment !== "matched" && alignment !== "near") return "reset";
   // A near body sample must pause the clock even between independent face inferences.
   if (alignment === "near" || (!settings.direction && !settings.eyes)) return "observe";
   return faceTime !== undefined && faceTime !== lastFaceTime ? "observe" : "wait";
 }
-
-const captureFaceTolerance: Record<FaceAxis, number> = {
-  yawProxy: captureMatchTolerance.faceYawRatio,
-  pitchProxy: captureMatchTolerance.facePitchRatio,
-  rollDegrees: captureMatchTolerance.faceRollDegrees,
-};
 
 export function autoFrameAlignment(
   selection: ReferenceSelection, match: ReturnType<typeof evaluateAdaptiveMatch>,
@@ -74,10 +68,10 @@ export function autoFrameAlignment(
     if (match.poseAssessment.status !== "available") return "analysis";
     const { jointErrors, segmentErrors } = match.poseAssessment.result;
     for (const [key, error] of Object.entries(jointErrors)) {
-      if (!isAdvisoryJointAngle(key)) measurements.push([error, jointAngleTolerance(key, captureMatchTolerance)]);
+      if (!isAdvisoryJointAngle(key)) measurements.push([error, jointAngleTolerance(key)]);
     }
     for (const [key, error] of Object.entries(segmentErrors ?? {})) {
-      measurements.push([error, segmentAngleTolerance(key, match.scope?.kind, captureMatchTolerance)]);
+      measurements.push([error, segmentAngleTolerance(key, match.scope?.kind)]);
     }
   }
   const framing = selection.mode === "full-composition" && match.compositionAssessment.status === "available"
@@ -88,15 +82,15 @@ export function autoFrameAlignment(
       const comparison = match.axes[axis];
       if (!comparison) continue;
       if (comparison.error === undefined) return "analysis";
-      measurements.push([comparison.error, captureFaceTolerance[axis]]);
+      measurements.push([comparison.error, comparison.tolerance]);
     }
   }
   if (!measurements.length || measurements.some(([error]) => !Number.isFinite(error))) return "analysis";
-  const within = (factor: number) =>
+  const factor = autoShootPolicy.nearMatchMultiplier;
+  const near =
     measurements.every(([error, tolerance]) => withinAngleTolerance(error, tolerance * factor)) &&
     (!framing?.edgeErrors || compositionErrorsWithin(framing.edgeErrors, framing.limbSizeDelta, factor));
-  if (within(1)) return "acceptable";
-  return within(autoShootPolicy.nearMatchMultiplier) ? "near" : "alignment";
+  return near ? "near" : "alignment";
 }
 
 const tolerances: Record<FaceAxis, number> = {

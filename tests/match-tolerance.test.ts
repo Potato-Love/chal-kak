@@ -21,9 +21,9 @@ function pose([a, b, c]: readonly [number, number, number], turn: number, rotati
 
 describe("practical pose tolerances", () => {
   it.each([
-    ["leftElbow", 19, 19.1],
-    ["rightKnee", 19, 19.1],
-  ] as const)("uses the inclusive 19° exact limit for %s", (name, within, outside) => {
+    ["leftElbow", 22, 22.1],
+    ["rightKnee", 22, 22.1],
+  ] as const)("uses the inclusive 22° limit for %s", (name, within, outside) => {
     const [, a, b, c] = poseAngles.find(([joint]) => joint === name)!;
     const ids = [a, b, c] as const;
     const scope = { kind: "partial" as const, joints: ids, anchors: ids, angles: [name], segments: [] };
@@ -34,18 +34,18 @@ describe("practical pose tolerances", () => {
     if (!validated.ok) throw new Error(validated.message);
     const selection = { reference: validated.reference, mode: "pose" as const, selectedAtMs: 0 };
     const classify = (delta: number) => autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, { pose: pose(ids, 45 + delta, -2) }));
-    expect(classify(19)).toBe("matched");
-    expect(classify(20)).toBe("acceptable");
-    expect(classify(20.1)).toBe("near");
+    expect(classify(21)).toBe("matched");
+    expect(classify(22)).toBe("matched");
+    expect(classify(22.1)).toBe("near");
   });
 
-  it("accepts a 25° distal error for an extended scope and rejects it for a single limb", () => {
+  it("accepts a 35° distal error for an extended scope and rejects it for a single limb", () => {
     const ids = [11, 13, 15] as const;
     const scope = { kind: "partial" as const, joints: ids, anchors: ids, angles: ["leftElbow"], segments: ["leftUpperArm", "leftForearm"] };
     const target = pose(ids, 45);
-    const current = pose(ids, 52, 18);
+    const current = pose(ids, 62, 18);
     expect(matchPose(target, current, scope)).toMatchObject({ result: { matched: true, segmentErrors: {
-      leftUpperArm: expect.closeTo(18), leftForearm: expect.closeTo(25),
+      leftUpperArm: expect.closeTo(18), leftForearm: expect.closeTo(35),
     } } });
     expect(matchPose(target, current, { ...scope, kind: "single-limb" })).toMatchObject({ result: { matched: false } });
     expect(matchPose(target, pose(ids, 45, 25), scope)).toMatchObject({ result: { matched: false } });
@@ -58,7 +58,7 @@ describe("practical pose tolerances", () => {
   it("applies the different distal limit through live and shutter alignment for registered references", () => {
     const ids = [11, 13, 15] as const;
     const target = pose(ids, 45);
-    const current = pose(ids, 56, 18);
+    const current = pose(ids, 59, 18);
     const withBody = (source: PoseData) => {
       const landmarks = source.landmarks.slice();
       for (const [index, x, y] of [
@@ -75,7 +75,7 @@ describe("practical pose tolerances", () => {
       expect(reference.reference.scope?.kind).toBe(kind);
       const selection = { reference: reference.reference, mode: "pose" as const, selectedAtMs: 0 };
       const match = evaluateAdaptiveMatch(selection, { pose: kind === "full" ? withBody(current) : current });
-      expect(autoFrameAlignment(selection, match)).toBe(kind === "full" ? "acceptable" : "alignment");
+      expect(autoFrameAlignment(selection, match)).toBe(kind === "full" ? "matched" : "alignment");
     }
   });
 

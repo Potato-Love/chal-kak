@@ -120,7 +120,7 @@ describe("eye gate and advisory diagnostics", () => {
     function run(times: number[], issue?: typeof mismatch) {
       for (const at of times) {
         observation = observeEyeCue(observation, issue ?? correct, at);
-        const action = adaptiveAutoSample(ready.settings, sustainedEyeIssue(observation) ? "eyes" : "acceptable", at);
+        const action = adaptiveAutoSample(ready.settings, sustainedEyeIssue(observation) ? "eyes" : "matched", at);
         const step = advanceAutoShoot(window, action === "reset" ? undefined : "pose", at, () => true);
         window = step.window;
         countdown = step.countdown;
@@ -137,15 +137,15 @@ describe("eye gate and advisory diagnostics", () => {
     expect(countdown).not.toBeNull();
     run([2920, 3100, 3280, 3460, 3640], mismatch);
     expect(countdown).toBeNull();
-    expect(adaptiveAutoSample(ready.settings, "acceptable", 500, 500)).toBe("wait");
+    expect(adaptiveAutoSample(ready.settings, "matched", 500, 500)).toBe("wait");
     expect(adaptiveAutoSample(ready.settings, "near", 500, 500)).toBe("observe");
     expect(adaptiveAutoSample(ready.settings, "matched", undefined)).toBe("wait");
   });
 
-  it("starts a countdown and reaches the shutter on consistently stable acceptable frames", () => {
+  it("starts a countdown and reaches the shutter on consistently stable matched frames", () => {
     let window: StableWindow<string> | null = null;
     for (let at = 0; at <= 3_000; at += 200) {
-      const step: ReturnType<typeof advanceAutoShoot<string>> = advanceAutoShoot(window, "pose", at, () => true, "acceptable");
+      const step: ReturnType<typeof advanceAutoShoot<string>> = advanceAutoShoot(window, "pose", at, () => true, "matched");
       window = step.window;
       if (at === 1_000) expect(step.countdown).toBe(2);
       expect(step.shouldCapture).toBe(at === 3_000);

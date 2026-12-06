@@ -19,7 +19,7 @@ export interface MatchSnapshot {
   /** Saved JPEG orientation. Older captures may have been horizontally reflected. */
   readonly mirrored?: boolean;
   readonly status: MatchStatus;
-  /** Automatic capture accepted the frozen frame within the outer tolerance. */
+  /** Legacy automatic captures accepted under the former two-tier policy. */
   readonly captureMatch?: "acceptable";
   readonly scope?: ReferenceScope;
   readonly missingJoints?: readonly number[];
