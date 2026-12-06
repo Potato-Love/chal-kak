@@ -10,13 +10,14 @@ export const autoShootPolicy = {
   preferExactMs: 400,
   nearMatchMultiplier: 1.2,
   maxCommonTravelRatio: 0.08,
+  maxCompositionCommonTravelRatio: 0.06,
   maxJointTravelRatio: 0.04,
   maxSegmentDriftDegrees: 18,
 } as const;
 
 const joints = Object.keys(bodyJointVisibility).map(Number) as (keyof typeof bodyJointVisibility)[];
 
-export function isPoseStable(before: PoseData, after: PoseData, indices: readonly number[] = joints, segments?: readonly string[], compensate = false, multiplier = 1) {
+export function isPoseStable(before: PoseData, after: PoseData, indices: readonly number[] = joints, segments?: readonly string[], maxCommonTravelRatio = 0, multiplier = 1) {
   const { width, height } = before.frame;
   if (width !== after.frame.width || height !== after.frame.height) return false;
   if (!indices.length || !indices.every(joint => usableBodyJoint(before.landmarks, joint as typeof joints[number]) && usableBodyJoint(after.landmarks, joint as typeof joints[number]))) {
@@ -44,9 +45,9 @@ export function isPoseStable(before: PoseData, after: PoseData, indices: readonl
     const values = movements.map(point => point[axis]).sort((a, b) => a - b);
     return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
   };
-  const x = compensate ? median("x") : 0;
-  const y = compensate ? median("y") : 0;
-  if (Math.hypot(x, y) > bodyHeight * autoShootPolicy.maxCommonTravelRatio * multiplier) return false;
+  const x = maxCommonTravelRatio > 0 ? median("x") : 0;
+  const y = maxCommonTravelRatio > 0 ? median("y") : 0;
+  if (Math.hypot(x, y) > bodyHeight * maxCommonTravelRatio * multiplier) return false;
   const positionsStable = movements.every(point =>
     Math.hypot(point.x - x, point.y - y) <= bodyHeight * autoShootPolicy.maxJointTravelRatio * multiplier);
   return positionsStable && poseSegments.every(([key, from, to]) => {
@@ -97,7 +98,7 @@ export function advanceAutoShoot<T>(
   stability?: readonly number[] | Stability<T>, alignment: CaptureAlignment = "matched",
 ): AutoShootStep<T> {
   const stable = typeof stability === "function" ? stability :
-    (a: T, b: T, multiplier?: number) => isPoseStable(a as PoseData, b as PoseData, stability, undefined, false, multiplier);
+    (a: T, b: T, multiplier?: number) => isPoseStable(a as PoseData, b as PoseData, stability, undefined, 0, multiplier);
   const stopped = (reason: AutoStopReason): AutoShootStep<T> => ({ window: null, countdown: null, shouldCapture: false, reason });
   if (alignment !== "acceptable" && alignment !== "matched" && alignment !== "near") return stopped(alignment);
   if (pose === undefined || (window && sampledAt <= window.sampledAt)) return stopped("analysis");

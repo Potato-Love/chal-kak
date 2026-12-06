@@ -88,7 +88,7 @@ describe("Guidance Engine", () => {
     expect(buildGuidanceCandidates(frame(scaled))[0].text).toContain("가까이");
 
     const compound = { ...pose, landmarks: pose.landmarks.map(joint => ({
-      ...joint, x: 0.508 + (joint.x - 0.5) * 1.25, y: joint.y,
+      ...joint, x: 0.52 + (joint.x - 0.5) * 1.25, y: joint.y,
     })) };
     expect(buildGuidanceCandidates(frame(compound))[0].key).toBe("composition:frame");
   });
@@ -230,7 +230,7 @@ describe("actionable guidance from 2D measurements", () => {
 it("offers a measured torso correction when generic framing alone cannot explain a box mismatch", () => {
   const pose = sample();
   const compound = { ...pose, landmarks: pose.landmarks.map(joint => ({
-    ...joint, x: 0.508 + (joint.x - 0.5) * 1.25,
+    ...joint, x: 0.52 + (joint.x - 0.5) * 1.25,
   })) };
   const input = frame(compound);
   const yaw = { status: "not-matched", target: 0, current: 30, error: -30, tolerance: 18,

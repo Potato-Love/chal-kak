@@ -166,7 +166,7 @@ describe("review diagnosis", () => {
     pose: { status: "available", result: { matched: false, jointErrors: { leftElbow: 26 } } },
     composition: {
       status: "available",
-      result: { matched: false, positionError: 0.07, sizeError: 0.1, edgeErrors: { left: 0, right: 0.065, top: 0, bottom: 0.08 } },
+      result: { matched: false, positionError: 0.07, sizeError: 0.1, edgeErrors: { left: 0, right: 0.065, top: 0, bottom: 0.10 } },
     },
   };
 

@@ -49,7 +49,7 @@ function compositionDiagnosis(assessment: MatchSnapshot["composition"], mirrored
   })) : [];
   const size = assessment.result.limbSizeDelta;
   if (size !== undefined) edgeDetails.push({
-    ratio: Math.abs(size) / matchPolicy.compositionY,
+    ratio: Math.abs(size) / matchPolicy.compositionLimbSize,
     tip: "비교할 부위의 크기를 목표 프레임에 맞춰 보세요.",
   });
   const error = worst(edgeDetails);

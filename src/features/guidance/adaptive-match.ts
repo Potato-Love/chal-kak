@@ -4,7 +4,7 @@ import { faceAxes } from "../../types/face";
 import type { MatchStatus } from "../../types/matching";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { autoShootPolicy, isPoseStable, type CaptureAlignment } from "../capture/auto-shoot";
-import { guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } from "../composition/composition-matcher";
+import { compositionErrorsWithin, guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } from "../composition/composition-matcher";
 import { assessmentStatus, captureMatchTolerance, inFrame, isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, requiredMatchStatus, segmentAngleTolerance, withinAngleTolerance } from "../matching/match-policy";
 import { requiredPoseJoints } from "../pose/pose-matcher";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
@@ -80,15 +80,9 @@ export function autoFrameAlignment(
       measurements.push([error, segmentAngleTolerance(key, match.scope?.kind, captureMatchTolerance)]);
     }
   }
-  let framing: [error: number, tolerance: number][] = [];
-  if (selection.mode === "full-composition") {
-    if (match.compositionAssessment.status !== "available") return "analysis";
-    const { edgeErrors, limbSizeDelta } = match.compositionAssessment.result;
-    if (!edgeErrors) return "analysis";
-    framing = [[edgeErrors.left, matchPolicy.compositionX], [edgeErrors.right, matchPolicy.compositionX],
-      [edgeErrors.top, matchPolicy.compositionY], [edgeErrors.bottom, matchPolicy.compositionY]];
-    if (limbSizeDelta !== undefined) framing.push([limbSizeDelta, matchPolicy.compositionY]);
-  }
+  const framing = selection.mode === "full-composition" && match.compositionAssessment.status === "available"
+    ? match.compositionAssessment.result : undefined;
+  if (selection.mode === "full-composition" && !framing?.edgeErrors) return "analysis";
   if (match.settings.direction) {
     for (const axis of faceAxes) {
       const comparison = match.axes[axis];
@@ -100,7 +94,7 @@ export function autoFrameAlignment(
   if (!measurements.length || measurements.some(([error]) => !Number.isFinite(error))) return "analysis";
   const within = (factor: number) =>
     measurements.every(([error, tolerance]) => withinAngleTolerance(error, tolerance * factor)) &&
-    framing.every(([error, tolerance]) => Math.abs(error) <= tolerance * factor);
+    (!framing?.edgeErrors || compositionErrorsWithin(framing.edgeErrors, framing.limbSizeDelta, factor));
   if (within(1)) return "acceptable";
   return within(autoShootPolicy.nearMatchMultiplier) ? "near" : "alignment";
 }
@@ -337,8 +331,9 @@ export function stableAdaptiveFrame(selection: ReferenceSelection, before: Frame
   const poseOnly = selection.mode === "pose";
   const scope = reference.scope;
   const required = scope && poseOnly ? requiredPoseJoints(scope) : scope?.joints;
+  const commonTravelLimit = poseOnly ? autoShootPolicy.maxCommonTravelRatio : autoShootPolicy.maxCompositionCommonTravelRatio;
   if (!faceOnly && (!before.pose || !after.pose ||
-      !isPoseStable(before.pose, after.pose, required, scope?.segments, poseOnly, multiplier))) return false;
+      !isPoseStable(before.pose, after.pose, required, scope?.segments, commonTravelLimit, multiplier))) return false;
   if (!faceComparisonSettings(selection).direction) return !faceOnly;
   const a = before.face;
   const b = after.face;
@@ -353,9 +348,9 @@ export function stableAdaptiveFrame(selection: ReferenceSelection, before: Frame
   if (!faceOnly) return true;
   const { width, height } = a.frame;
   const size = Math.hypot(a.composition.width * width, a.composition.height * height);
-  const x = selection.mode === "pose" ? ((b.eyeLine[0].x + b.eyeLine[1].x) - (a.eyeLine[0].x + a.eyeLine[1].x)) / 2 : 0;
-  const y = selection.mode === "pose" ? ((b.eyeLine[0].y + b.eyeLine[1].y) - (a.eyeLine[0].y + a.eyeLine[1].y)) / 2 : 0;
-  if (Math.hypot(x * width, y * height) > size * autoShootPolicy.maxCommonTravelRatio * multiplier) return false;
+  const x = ((b.eyeLine[0].x + b.eyeLine[1].x) - (a.eyeLine[0].x + a.eyeLine[1].x)) / 2;
+  const y = ((b.eyeLine[0].y + b.eyeLine[1].y) - (a.eyeLine[0].y + a.eyeLine[1].y)) / 2;
+  if (Math.hypot(x * width, y * height) > size * commonTravelLimit * multiplier) return false;
   const distance = (p: { x: number; y: number }, q: { x: number; y: number }) =>
     Math.hypot((q.x - p.x - x) * width, (q.y - p.y - y) * height);
   const limit = size * adaptiveCapturePolicy.centerTravelRatio * multiplier;

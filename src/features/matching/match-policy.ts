@@ -19,8 +19,9 @@ export const matchPolicy = {
   faceYawRatio: 0.085,
   facePitchRatio: 0.10,
   faceRollDegrees: 13,
-  compositionX: 0.05,
-  compositionY: 0.045,
+  compositionX: 0.06,
+  compositionY: 0.055,
+  compositionLimbSize: 0.045,
   poseNearMatchMultiplier: 1.60,
   compositionNearMatchMultiplier: 1.65,
 };

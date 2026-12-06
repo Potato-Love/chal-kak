@@ -49,6 +49,17 @@ export function subjectComposition(landmarks: readonly Landmark[], anchors?: rea
   };
 }
 
+export function compositionErrorsWithin(
+  edges: NonNullable<CompositionMatchResult["edgeErrors"]>, limbSizeDelta?: number, multiplier = 1,
+) {
+  const { compositionX, compositionY, compositionLimbSize } = matchPolicy;
+  // Subtracting normalized coordinates can round slightly above the inclusive limit.
+  const within = (error: number, tolerance: number) => Math.abs(error) <= tolerance * multiplier + Number.EPSILON;
+  return within(edges.left, compositionX) && within(edges.right, compositionX) &&
+    within(edges.top, compositionY) && within(edges.bottom, compositionY) &&
+    (limbSizeDelta === undefined || within(limbSizeDelta, compositionLimbSize));
+}
+
 export function matchComposition(
   target?: CompositionData,
   current?: CompositionData,
@@ -62,15 +73,10 @@ export function matchComposition(
     top: Math.abs(current.bounds.top - target.bounds.top),
     bottom: Math.abs(current.bounds.bottom - target.bounds.bottom),
   };
-  const matched = edgeErrors.left <= matchPolicy.compositionX &&
-    edgeErrors.right <= matchPolicy.compositionX &&
-    edgeErrors.top <= matchPolicy.compositionY &&
-    edgeErrors.bottom <= matchPolicy.compositionY &&
-    (limbSizeDelta === undefined || Math.abs(limbSizeDelta) <= matchPolicy.compositionY);
   return {
     status: "available",
     result: {
-      matched, edgeErrors,
+      matched: compositionErrorsWithin(edgeErrors, limbSizeDelta), edgeErrors,
       positionError: Math.hypot(current.centerX - target.centerX, current.centerY - target.centerY),
       sizeError: limbSizeDelta === undefined
         ? Math.max(Math.abs(current.width - target.width), Math.abs(current.height - target.height))

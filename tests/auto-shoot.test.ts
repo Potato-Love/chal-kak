@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advanceAutoShoot, isPoseStable } from "../src/features/capture/auto-shoot";
+import { advanceAutoShoot, autoShootPolicy, isPoseStable } from "../src/features/capture/auto-shoot";
 import type { PoseData } from "../src/types/pose";
 
 function pose(offset = 0): PoseData {
@@ -66,11 +66,11 @@ describe("automatic shutter", () => {
 describe("temporary wobble", () => {
   it("compensates small coherent translation without excusing local movement or large drift", () => {
     expect(isPoseStable(pose(), pose(0.009))).toBe(false);
-    expect(isPoseStable(pose(), pose(0.009), undefined, undefined, true)).toBe(true);
-    expect(isPoseStable(pose(), pose(0.035), undefined, undefined, true)).toBe(false);
+    expect(isPoseStable(pose(), pose(0.009), undefined, undefined, autoShootPolicy.maxCommonTravelRatio)).toBe(true);
+    expect(isPoseStable(pose(), pose(0.035), undefined, undefined, autoShootPolicy.maxCommonTravelRatio)).toBe(false);
     const shiftedWrist = { ...pose(0.009), landmarks: pose(0.009).landmarks.map((point, index) =>
       index === 15 ? { ...point, x: point.x + 0.05 } : point) };
-    expect(isPoseStable(pose(), shiftedWrist, undefined, undefined, true)).toBe(false);
+    expect(isPoseStable(pose(), shiftedWrist, undefined, undefined, autoShootPolicy.maxCommonTravelRatio)).toBe(false);
   });
 
   it("freezes the countdown for a short outlier and excludes the invalid time", () => {
@@ -96,7 +96,7 @@ describe("temporary wobble", () => {
   it("starts one countdown on a repeated translation fixture that previously restarted", () => {
     function replay(compensate: boolean) {
       const stable = (before: PoseData, after: PoseData, multiplier = 1) =>
-        isPoseStable(before, after, undefined, undefined, compensate, compensate ? multiplier : 1);
+        isPoseStable(before, after, undefined, undefined, compensate ? autoShootPolicy.maxCommonTravelRatio : 0, compensate ? multiplier : 1);
       let step = advanceAutoShoot(null, pose(), 0, stable);
       let entries = 0;
       for (let t = 100; t <= 6_000; t += 100) {

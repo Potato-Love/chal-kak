@@ -99,26 +99,24 @@ describe("adaptive comparison and cues", () => {
     expect(evaluateAdaptiveMatch(selection, { ...offset(within), multipleSubjects: true }).autoShootMatch).toBe(false);
   });
 
-  it.each([["x", .048, .051], ["y", .043, .046]] as const)(
-    "allows the small %s framing adjustment only up to the new composition tolerance",
-    (axis, within, beyond) => {
-      const selection = select();
-      const offset = (delta: number) => {
-        const moved = axis === "x"
-          ? { ...bounds, left: bounds.left + delta, right: bounds.right + delta }
-          : { ...bounds, top: bounds.top + delta, bottom: bounds.bottom + delta };
-        return { face: { ...face, composition: { ...face.composition, bounds: moved } } };
-      };
-      const composition = { ...selection, mode: "full-composition" as const };
-      expect(evaluateAdaptiveMatch(composition, offset(within)).autoShootMatch).toBe(true);
-      expect(evaluateAdaptiveMatch(composition, offset(beyond)).autoShootMatch).toBe(false);
-      expect(evaluateAdaptiveMatch(selection, offset(beyond)).autoShootMatch).toBe(true);
-      const withRoll = (delta: number) => ({ face: { ...offset(delta).face, direction: { ...face.direction, rollDegrees: 14 } } });
-      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, withRoll(within)))).toBe("acceptable");
-      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, withRoll(beyond)))).toBe("near");
-      expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, withRoll(beyond)))).toBe("acceptable");
-    },
-  );
+  it.each([
+    ["left", .055, .06, .061], ["right", .055, .06, .061],
+    ["top", .05, .055, .056], ["bottom", .05, .055, .056],
+  ] as const)("uses the inclusive %s edge limit for both alignment tiers", (edge, newlyAllowed, atLimit, beyond) => {
+    const selection = select();
+    const composition = { ...selection, mode: "full-composition" as const };
+    const offset = (delta: number, rollDegrees = 0) => ({ face: {
+      ...face, direction: { ...face.direction, rollDegrees },
+      composition: { ...face.composition, bounds: { ...bounds, [edge]: bounds[edge] + delta } },
+    } });
+    for (const delta of [newlyAllowed, atLimit]) {
+      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, offset(delta)))).toBe("matched");
+      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, offset(delta, 14)))).toBe("acceptable");
+    }
+    expect(evaluateAdaptiveMatch(composition, offset(beyond))).toMatchObject({ composition: "not-matched", autoShootMatch: false });
+    expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, offset(beyond, 14)))).toBe("near");
+    expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, offset(beyond, 14)))).toBe("acceptable");
+  });
 
   it("keeps framing and eye comparison independent of the pose-mode core condition", () => {
     const selection = select();
@@ -234,15 +232,51 @@ describe("adaptive shutter and session", () => {
     expect(advanceAutoShoot(step.window, undefined, 3200, stable).shouldCapture).toBe(false);
   });
 
-  it("compensates face translation only in pose mode", () => {
-    const selection = select();
-    const moved = { ...face, eyeLine: [{ ...face.eyeLine[0], x: face.eyeLine[0].x + 0.04 },
-      { ...face.eyeLine[1], x: face.eyeLine[1].x + 0.04 }] as const,
-      nose: { ...face.nose!, x: face.nose!.x + 0.04 },
-      composition: { ...face.composition, centerX: face.composition.centerX + 0.04 },
-    };
-    expect(stableAdaptiveFrame(selection, { face }, { face: moved })).toBe(true);
-    expect(stableAdaptiveFrame({ ...selection, mode: "full-composition" }, { face }, { face: moved })).toBe(false);
+  const translatedFace = (x: number): FrameAnalysis => ({ face: {
+    ...face, eyeLine: [{ ...face.eyeLine[0], x: face.eyeLine[0].x + x }, { ...face.eyeLine[1], x: face.eyeLine[1].x + x }],
+    nose: { ...face.nose!, x: face.nose!.x + x },
+    composition: { ...face.composition, centerX: face.composition.centerX + x,
+      bounds: { ...bounds, left: bounds.left + x, right: bounds.right + x } },
+  } });
+
+  it("accepts about 5% coherent face translation while keeping the stricter 6% limit in composition mode", () => {
+    const poseMode = select();
+    const composition = { ...poseMode, mode: "full-composition" as const };
+    const stable = (a: FrameAnalysis, b: FrameAnalysis, multiplier?: number) => stableAdaptiveFrame(composition, a, b, multiplier);
+    const before = translatedFace(0);
+    const slightlyMoved = translatedFace(.04);
+    const movedFurther = translatedFace(.055);
+    expect(stable(before, slightlyMoved)).toBe(true);
+    expect(stable(before, movedFurther)).toBe(false);
+    expect(stableAdaptiveFrame(poseMode, before, movedFurther)).toBe(true);
+    expect(stable(before, { face: { ...slightlyMoved.face!, direction: { ...face.direction, rollDegrees: 5 } } })).toBe(false);
+    // Both camera positions are close together, but the latter leaves the target box.
+    const outOfFraming = translatedFace(.083);
+    expect(stable(slightlyMoved, outOfFraming)).toBe(true);
+    expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, outOfFraming))).toBe("alignment");
+
+    let step = advanceAutoShoot(null, before, 0, stable);
+    for (let t = 200; t <= 3000; t += 200) {
+      const frame = t >= 1600 ? slightlyMoved : before;
+      step = advanceAutoShoot(step.window, frame, t, stable, autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, frame)));
+      if (t >= 1000 && t < 3000) expect(step.countdown).not.toBeNull();
+    }
+    expect(step.shouldCapture).toBe(true);
+  });
+
+  it("compensates translation for a scoped body without accepting wrist motion or crop loss", () => {
+    const hybrid = select([posePoints]);
+    const selection: ReferenceSelection = { ...hybrid, reference: { ...hybrid.reference, kind: "body", face: undefined }, mode: "full-composition" };
+    const translatedBody = (x: number, wristOffset = 0): FrameAnalysis => ({ pose: {
+      ...pose, landmarks: posePoints.map((point, index) => ({ ...point, x: point.x + x + (index === 15 ? wristOffset : 0) })),
+    } });
+    const before = translatedBody(0);
+    const slightlyMoved = translatedBody(.025);
+    expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, slightlyMoved))).toBe("matched");
+    expect(stableAdaptiveFrame(selection, before, slightlyMoved)).toBe(true);
+    expect(stableAdaptiveFrame(selection, before, translatedBody(.06))).toBe(false);
+    expect(stableAdaptiveFrame(selection, before, translatedBody(.025, .06))).toBe(false);
+    expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, translatedBody(.025, .24)))).toBe("analysis");
   });
 
   it("skips near poses and blinking candidates and saves only the later exact frame that matches the eye goal", async () => {

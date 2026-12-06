@@ -79,6 +79,32 @@ describe("practical pose tolerances", () => {
     }
   });
 
+  it("keeps the single-limb length limit separate from the wider frame edges", () => {
+    const target = pose([11, 13, 15], 45);
+    const validated = validateReference("limb", "test", frame, [target.landmarks]);
+    if (!validated.ok) throw new Error(validated.message);
+    expect(validated.reference.scope?.kind).toBe("single-limb");
+    const selection = { reference: validated.reference, mode: "full-composition" as const, selectedAtMs: 0 };
+    const resized = (lengthDifference: number) => {
+      // This fixture's two segments each span .15 of the guide height.
+      const scale = 1 + lengthDifference / .30;
+      return { pose: { ...target, landmarks: target.landmarks.map(point => ({
+        ...point, x: .5 + (point.x - .5) * scale, y: .5 + (point.y - .5) * scale,
+      })) } };
+    };
+    const evaluate = (delta: number) => evaluateAdaptiveMatch(selection, resized(delta));
+    expect(autoFrameAlignment(selection, evaluate(.045))).toBe("matched");
+    const tooLong = evaluate(.05);
+    expect(tooLong).toMatchObject({ pose: "matched", composition: "not-matched", autoShootMatch: false,
+      compositionAssessment: { result: { limbSizeDelta: expect.closeTo(-.05) } } });
+    expect(autoFrameAlignment(selection, tooLong)).toBe("near");
+    expect(autoFrameAlignment(selection, evaluate(.055))).toBe("alignment");
+    const reviewMatch = evaluate(.075);
+    const review = diagnoseCapture({ referenceId: "limb", mode: selection.mode, capturedAtMs: 1, status: reviewMatch.status,
+      pose: reviewMatch.poseAssessment, composition: reviewMatch.compositionAssessment, scope: reviewMatch.scope });
+    expect(review.composition).toBe("보정 필요");
+  });
+
   it("does not require a hip-only shoulder in pose mode and still requires core or framing landmarks", () => {
     const landmarks: Landmark[] = [];
     for (const [index, x, y] of [[11, .5, .32], [23, .5, .57], [25, .65, .78], [24, .34, .58], [26, .28, .78]]) {
