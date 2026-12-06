@@ -2,7 +2,7 @@ import type { CaptureMode, MatchSnapshot } from "../../types/capture";
 import { torsoAxes, type DirectionAssessment } from "../../types/capture-diagnostics";
 import { bodyScaleCorrection } from "../composition/scale-guidance";
 import type { PoseData } from "../../types/pose";
-import { jointAngleTolerance, matchPolicy } from "../matching/match-policy";
+import { isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, segmentAngleTolerance, withinAngleTolerance } from "../matching/match-policy";
 import { poseAngles, poseSegments } from "../pose/pose-matcher";
 import type { GuidanceEvidence, GuidanceVisual, GuideMovement, GuidePoint } from "../../types/guidance";
 import { posePartLabels } from "../pose/pose-part-labels";
@@ -120,19 +120,22 @@ function limbGroup(part: string) {
 
 export function poseCues(match: {
   poseAssessment: MatchSnapshot["pose"];
+  scope?: MatchSnapshot["scope"];
 }, mirror: boolean, options?: { readonly alternatives?: boolean; readonly torso?: DirectionAssessment["torsoAxes"] }): GuidanceAction[] {
   const assessment = match.poseAssessment;
-  if (assessment.status !== "available" || assessment.result.matched) return [];
+  if (assessment.status !== "available") return [];
   const { jointErrors, segmentErrors, measurements } = assessment.result;
   const suppressed = new Map<string, string>();
   const actions: GuidanceAction[] = [];
   for (const [part, error] of Object.entries(jointErrors)) {
-    const score = error / jointAngleTolerance(part);
-    if (!Number.isFinite(score) || score <= 1 || !posePartLabels[part]) continue;
+    const advisory = isAdvisoryJointAngle(part);
+    const tolerance = jointAngleTolerance(part);
+    const score = error / tolerance;
+    if (!Number.isFinite(score) || (advisory ? score < 1 : assessment.result.matched || withinAngleTolerance(error, tolerance)) || !posePartLabels[part]) continue;
     const chain = poseAngles.find(([key]) => key === part);
     if (!chain) continue;
     const [, a, b, c] = chain;
-    const base = { actor: "subject", priority: "pose", score, part: `joint:${part}`, correctionGroup: limbGroup(part) } as const;
+    const base = { actor: "subject", priority: "pose", advisory, score, part: `joint:${part}`, correctionGroup: limbGroup(part) } as const;
     const visual = { kind: "joint", joints: [a, b, c] } as const;
     const joint = joints[part as keyof typeof joints];
     const measured = measurements?.joints[part];
@@ -159,7 +162,7 @@ export function poseCues(match: {
         ? Math.sign(sweep) * measured.deltaDegrees : undefined;
       if (options?.torso?.lean.status === "matched" && thigh && measured && projectedDelta !== undefined &&
         Math.min(measured.confidence, thigh.confidence) >= 0.5 &&
-        Math.abs(thigh.deltaDegrees) <= 160 && Math.abs(thigh.deltaDegrees - projectedDelta) <= matchPolicy.segmentDegrees &&
+        Math.abs(thigh.deltaDegrees) <= 160 && Math.abs(thigh.deltaDegrees - projectedDelta) <= segmentAngleTolerance(`${side}Thigh`, match.scope?.kind) &&
         Math.sign(thigh.deltaDegrees) === Math.sign(projectedDelta)) {
         const { direction, opposite } = endpointMovement(thigh.currentDirection, thigh.targetDirection, mirror);
         actions.push({
@@ -169,7 +172,6 @@ export function poseCues(match: {
           evidence: { space: "source-image", unit: "degrees", target: measured.targetDegrees, current: measured.currentDegrees,
             normalizedError: score, confidence: Math.min(measured.confidence, thigh.confidence) },
         });
-        suppressed.set(`${side}Thigh`, actions[actions.length - 1].key);
       } else {
         actions.push({ ...base, key: `joint:${part}`, visual, text: `${posePartLabels[part]} 각도를 레퍼런스에 맞춰 보세요.` });
       }
@@ -180,9 +182,11 @@ export function poseCues(match: {
     }
   }
   for (const [part, error] of Object.entries(segmentErrors ?? {})) {
-    const score = error / matchPolicy.segmentDegrees;
+    if (assessment.result.matched) continue;
+    const tolerance = segmentAngleTolerance(part, match.scope?.kind);
+    const score = error / tolerance;
     const parent = suppressed.get(part);
-    if (!Number.isFinite(score) || score <= 1 || (parent && !options?.alternatives) || !posePartLabels[part]) continue;
+    if (!Number.isFinite(score) || withinAngleTolerance(error, tolerance) || (parent && !options?.alternatives) || !posePartLabels[part]) continue;
     const segment = poseSegments.find(([key]) => key === part);
     if (!segment) continue;
     const [, from, to] = segment;
@@ -206,7 +210,7 @@ export function poseCues(match: {
         normalizedError: score, confidence: measured.confidence },
     });
   }
-  return actions.sort((a, b) => Number(!!a.retryFor) - Number(!!b.retryFor) || (b.score ?? 0) - (a.score ?? 0) || a.key.localeCompare(b.key));
+  return actions.sort((a, b) => Number(!!a.advisory) - Number(!!b.advisory) || Number(!!a.retryFor) - Number(!!b.retryFor) || (b.score ?? 0) - (a.score ?? 0) || a.key.localeCompare(b.key));
 }
 
 export function torsoCues(axes: DirectionAssessment["torsoAxes"], mirror: boolean): GuidanceAction[] {
@@ -283,8 +287,8 @@ export function buildGuidanceCandidates({
   }
   // A box without a supported direction can be changed by posture itself.
   if (composition.length) {
-    const measuredPose = candidates.filter(cue => cue.evidence);
-    return measuredPose.length ? measuredPose : torso.length ? torso : candidates.length ? candidates : composition;
+    const measuredPose = candidates.filter(cue => cue.evidence && !cue.advisory);
+    return measuredPose.length ? measuredPose : torso.length ? torso : candidates.some(cue => !cue.advisory) ? candidates.filter(cue => !cue.advisory) : composition;
   }
   if (candidates.length) return candidates;
   if (torso.length) return torso;

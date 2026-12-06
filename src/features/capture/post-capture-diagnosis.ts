@@ -4,7 +4,7 @@ import { faceAxes } from "../../types/face";
 import { faceCues } from "../guidance/adaptive-match";
 import { compositionCues, poseCues, torsoCues } from "../guidance/guidance-engine";
 import type { MatchStatus } from "../../types/matching";
-import { jointAngleTolerance, matchPolicy } from "../matching/match-policy";
+import { isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, segmentAngleTolerance } from "../matching/match-policy";
 import { posePartLabels } from "../pose/pose-part-labels";
 
 const edges = { left: "왼쪽", right: "오른쪽", top: "위쪽", bottom: "아래쪽" };
@@ -19,22 +19,22 @@ function worst(errors: ErrorDetail[]) {
   );
 }
 
-function poseDiagnosis(assessment: MatchSnapshot["pose"], mirror: boolean) {
+function poseDiagnosis(assessment: MatchSnapshot["pose"], mirror: boolean, scope?: MatchSnapshot["scope"]) {
   if (assessment.status === "unavailable") return { label: "분석 불가" };
   if (assessment.result.matched) return { label: "일치" };
   const { jointErrors, segmentErrors } = assessment.result;
   const error = worst([
-    ...Object.entries(jointErrors).map(([key, degrees]) => ({
+    ...Object.entries(jointErrors).filter(([key]) => !isAdvisoryJointAngle(key)).map(([key, degrees]) => ({
       ratio: degrees / jointAngleTolerance(key),
       tip: `${posePartLabels[key] ?? "관절"} 각도를 레퍼런스에 맞춰 보세요.`,
     })),
     ...Object.entries(segmentErrors ?? {}).map(([key, degrees]) => ({
-      ratio: degrees / matchPolicy.segmentDegrees,
+      ratio: degrees / segmentAngleTolerance(key, scope?.kind),
       tip: `${posePartLabels[key] ?? "팔다리"} 방향을 레퍼런스에 맞춰 보세요.`,
     })),
   ]);
   const near = error && error.ratio <= matchPolicy.poseNearMatchMultiplier;
-  const cue = assessment.result.measurements ? poseCues({ poseAssessment: assessment }, mirror)[0] : undefined;
+  const cue = assessment.result.measurements ? poseCues({ poseAssessment: assessment, scope }, mirror).find(action => !action.advisory) : undefined;
   const correction = cue?.score ? { ratio: cue.score, tip: cue.text } : error;
   return { label: near ? "대체로 일치" : "보정 필요", error: correction };
 }
@@ -97,7 +97,12 @@ function spatialDiagnosis(diagnostics: CaptureDiagnostics) {
 export function diagnoseCapture(snapshot: MatchSnapshot) {
   const faceOnly = snapshot.face?.kind === "face-only";
   const mirrored = snapshot.mirrored ?? false;
-  const pose = poseDiagnosis(snapshot.pose, mirrored);
+  const pose = poseDiagnosis(snapshot.pose, mirrored, snapshot.scope);
+  const hipDetails = snapshot.pose.status === "available"
+    ? Object.entries(snapshot.pose.result.jointErrors).flatMap(([key, degrees]) =>
+        isAdvisoryJointAngle(key) && degrees >= matchPolicy.hipAdvisoryDegrees
+          ? [{ label: `${posePartLabels[key]} 각도 참고`, result: `${Math.round(degrees)}° 차이` }] : [])
+    : [];
   const composition = snapshot.mode === "full-composition"
     ? compositionDiagnosis(snapshot.composition, mirrored, faceOnly, snapshot.framing)
     : undefined;
@@ -123,8 +128,9 @@ export function diagnoseCapture(snapshot: MatchSnapshot) {
     tip: coreTip ?? legacyTip ?? qualityTip ?? torsoCue?.text ??
       (spatial && spatial.ratio > 1 && posePartLabels[spatial.part]
         ? `${posePartLabels[spatial.part]} 자세를 레퍼런스와 함께 확인해 보세요.` : undefined),
-    ...((diagnostics || snapshot.scope) && {
+    ...((diagnostics || snapshot.scope || hipDetails.length > 0) && {
       details: [
+        ...hipDetails,
         ...(snapshot.scope && snapshot.scope.kind !== "full" ? [{ label: "비교 범위", result: "레퍼런스에 보이는 부위만 비교 · 그 외 제외" }] : []),
         ...(snapshot.missingJoints?.length ? [{ label: "촬영 시 누락된 관절", result: `${snapshot.missingJoints.length}곳 · 분석 불가` }] : []),
         ...(diagnostics ? [

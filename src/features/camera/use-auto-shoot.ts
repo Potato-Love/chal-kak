@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { advanceAutoShoot, autoShootPolicy, type AutoStopReason, type StableWindow } from "../capture/auto-shoot";
+import { advanceAutoShoot, autoShootPolicy, type AutoStopReason, type CaptureAlignment, type StableWindow } from "../capture/auto-shoot";
 import type { CaptureFeedback } from "../guidance/capture-feedback";
 
 
@@ -45,7 +45,7 @@ export function useAutoShoot<T>(enabled: boolean, onCapture: (sample: T, anchor:
     }, 1_800);
   }
 
-  function observe(pose: T | undefined, sampledAt: number, alignment: "matched" | "near" | AutoStopReason = "matched") {
+  function observe(pose: T | undefined, sampledAt: number, alignment: CaptureAlignment = "matched") {
     if (!enabled || document.hidden) return;
     clearTimeout(expiry.current);
     const fresh = performance.now() - sampledAt < autoShootPolicy.maxSampleGapMs;

@@ -1,12 +1,14 @@
 import type { CaptureMode } from "../../types/capture";
 import type { MatchAssessment, MatchStatus } from "../../types/matching";
+import type { ReferenceScope } from "../../types/reference";
 import type { Landmark } from "../../types/pose";
 
-// 2D tolerances ported from the prototype. Composition uses ratios in the guide frame.
+// Reference match tolerances. Composition uses ratios in the guide frame.
 export const matchPolicy = {
-  jointDegrees: 10,
-  hipDegrees: 11,
-  segmentDegrees: 10,
+  jointDegrees: 19,
+  hipAdvisoryDegrees: 30,
+  proximalSegmentDegrees: 18,
+  distalSegmentDegrees: 25,
   depthSegmentDegrees: 24,
   torsoDirectionDegrees: 18,
   bodyLeanDegrees: 7,
@@ -14,17 +16,44 @@ export const matchPolicy = {
   depthJointDegrees: 18,
   headDirectionRatio: 0.20,
   headTiltDegrees: 15,
-  faceYawRatio: 0.06,
-  facePitchRatio: 0.075,
-  faceRollDegrees: 8.5,
-  compositionX: 0.045,
-  compositionY: 0.04,
+  faceYawRatio: 0.085,
+  facePitchRatio: 0.10,
+  faceRollDegrees: 13,
+  compositionX: 0.05,
+  compositionY: 0.045,
   poseNearMatchMultiplier: 1.60,
   compositionNearMatchMultiplier: 1.65,
 };
 
-export function jointAngleTolerance(part: string) {
-  return part.endsWith("Hip") ? matchPolicy.hipDegrees : matchPolicy.jointDegrees;
+/** Outer angle tolerances for automatic capture. Composition uses the same limits in both tiers. */
+export const captureMatchTolerance = {
+  jointDegrees: 20,
+  proximalSegmentDegrees: 21,
+  distalSegmentDegrees: 29,
+  faceYawRatio: 0.095,
+  facePitchRatio: 0.11,
+  faceRollDegrees: 15,
+} as const;
+
+export function withinAngleTolerance(error: number, tolerance: number) {
+  // Preserve inclusive limits after floating-point landmark geometry.
+  return Math.abs(error) <= tolerance + 1e-9;
+}
+
+export function isAdvisoryJointAngle(part: string) {
+  return part.endsWith("Hip");
+}
+
+export function jointAngleTolerance(part: string, policy: Pick<typeof matchPolicy, "jointDegrees"> = matchPolicy) {
+  return isAdvisoryJointAngle(part) ? matchPolicy.hipAdvisoryDegrees : policy.jointDegrees;
+}
+
+export function segmentAngleTolerance(
+  part: string, scopeKind?: ReferenceScope["kind"],
+  policy: Pick<typeof matchPolicy, "distalSegmentDegrees" | "proximalSegmentDegrees"> = matchPolicy,
+) {
+  const distal = part.endsWith("Forearm") || part.endsWith("LowerLeg");
+  return distal && scopeKind !== "single-limb" ? policy.distalSegmentDegrees : policy.proximalSegmentDegrees;
 }
 
 export const bodyJointVisibility = {

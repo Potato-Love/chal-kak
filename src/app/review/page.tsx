@@ -68,6 +68,10 @@ export default function ReviewPage() {
 
       <section aria-label="촬영 당시 판정" className="space-y-3">
         <dl className="flex flex-wrap gap-2 text-sm">
+          {result.snapshot.captureMatch === "acceptable" && <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
+            <dt className="text-neutral-600">레퍼런스</dt>
+            <dd className="font-medium">대체로 일치</dd>
+          </div>}
           {face?.kind !== "face-only" && <div className="flex gap-2 rounded-full bg-neutral-100 px-3 py-1.5">
             <dt className="text-neutral-600">자세</dt>
             <dd className="font-medium">{diagnosis.pose}</dd>

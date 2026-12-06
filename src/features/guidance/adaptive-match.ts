@@ -3,9 +3,10 @@ import { corroboratedScale } from "../composition/scale-guidance";
 import { faceAxes } from "../../types/face";
 import type { MatchStatus } from "../../types/matching";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
-import { autoShootPolicy, isPoseStable } from "../capture/auto-shoot";
+import { autoShootPolicy, isPoseStable, type CaptureAlignment } from "../capture/auto-shoot";
 import { guideFrame, matchComposition, poseInOutputFrame, projectLandmarks } from "../composition/composition-matcher";
-import { assessmentStatus, inFrame, jointAngleTolerance, matchPolicy, requiredMatchStatus } from "../matching/match-policy";
+import { assessmentStatus, captureMatchTolerance, inFrame, isAdvisoryJointAngle, jointAngleTolerance, matchPolicy, requiredMatchStatus, segmentAngleTolerance, withinAngleTolerance } from "../matching/match-policy";
+import { requiredPoseJoints } from "../pose/pose-matcher";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
 import { depthCues } from "./depth-guidance";
 import { compareOrientation, poseHeadYawCorrection } from "../orientation/orientation-analyzer";
@@ -21,7 +22,8 @@ export const adaptiveCapturePolicy = {
   eyeRetryMs: 800,
   centerTravelRatio: 0.04,
   maxScaleChange: 0.05,
-  maxDirectionChangeRatio: 0.5,
+  // Compare consecutive face samples independently of reference match tolerances.
+  maxDirectionChange: { yawProxy: 0.030, pitchProxy: 0.0375, rollDegrees: 4.25 },
 } as const;
 
 interface EyeCueObservation {
@@ -45,40 +47,62 @@ export function sustainedEyeIssue(observation?: EyeCueObservation) {
 }
 
 export function adaptiveAutoSample(
-  match: Pick<ReturnType<typeof evaluateAdaptiveMatch>, "autoShootMatch" | "settings">,
-  sustained: boolean, faceTime?: number, lastFaceTime?: number, near = false,
+  settings: Pick<ReturnType<typeof evaluateAdaptiveMatch>, "settings">["settings"],
+  alignment: CaptureAlignment, faceTime?: number, lastFaceTime?: number,
 ): "reset" | "wait" | "observe" {
-  if ((!match.autoShootMatch && !near) || sustained) return "reset";
+  if (alignment !== "matched" && alignment !== "acceptable" && alignment !== "near") return "reset";
   // A near body sample must pause the clock even between independent face inferences.
-  if (near || (!match.settings.direction && !match.settings.eyes)) return "observe";
+  if (alignment === "near" || (!settings.direction && !settings.eyes)) return "observe";
   return faceTime !== undefined && faceTime !== lastFaceTime ? "observe" : "wait";
 }
 
+const captureFaceTolerance: Record<FaceAxis, number> = {
+  yawProxy: captureMatchTolerance.faceYawRatio,
+  pitchProxy: captureMatchTolerance.facePitchRatio,
+  rollDegrees: captureMatchTolerance.faceRollDegrees,
+};
+
 export function autoFrameAlignment(
   selection: ReferenceSelection, match: ReturnType<typeof evaluateAdaptiveMatch>,
-): "matched" | "near" | "alignment" | "analysis" {
+): Exclude<CaptureAlignment, "movement" | "eyes"> {
   if (match.autoShootMatch) return "matched";
   if (match.status === "unavailable" || match.body?.clippedHeadOrFeet || match.missing.length ||
       (match.body && !match.scope && !match.currentBounds)) return "analysis";
-  const limit = autoShootPolicy.nearMatchMultiplier;
-  const near = (error: number, tolerance: number) => Number.isFinite(error) && Math.abs(error) <= tolerance * limit;
+
+  const measurements: [error: number, tolerance: number][] = [];
   if (match.body) {
     if (match.poseAssessment.status !== "available") return "analysis";
-    const result = match.poseAssessment.result;
-    if (!Object.entries(result.jointErrors).every(([key, value]) => near(value, jointAngleTolerance(key))) ||
-        !Object.values(result.segmentErrors ?? {}).every(value => near(value, matchPolicy.segmentDegrees))) return "alignment";
+    const { jointErrors, segmentErrors } = match.poseAssessment.result;
+    for (const [key, error] of Object.entries(jointErrors)) {
+      if (!isAdvisoryJointAngle(key)) measurements.push([error, jointAngleTolerance(key, captureMatchTolerance)]);
+    }
+    for (const [key, error] of Object.entries(segmentErrors ?? {})) {
+      measurements.push([error, segmentAngleTolerance(key, match.scope?.kind, captureMatchTolerance)]);
+    }
   }
+  let framing: [error: number, tolerance: number][] = [];
   if (selection.mode === "full-composition") {
     if (match.compositionAssessment.status !== "available") return "analysis";
     const { edgeErrors, limbSizeDelta } = match.compositionAssessment.result;
     if (!edgeErrors) return "analysis";
-    if (!(near(edgeErrors.left, matchPolicy.compositionX) && near(edgeErrors.right, matchPolicy.compositionX) &&
-          near(edgeErrors.top, matchPolicy.compositionY) && near(edgeErrors.bottom, matchPolicy.compositionY) &&
-          (limbSizeDelta === undefined || near(limbSizeDelta, matchPolicy.compositionY)))) return "alignment";
+    framing = [[edgeErrors.left, matchPolicy.compositionX], [edgeErrors.right, matchPolicy.compositionX],
+      [edgeErrors.top, matchPolicy.compositionY], [edgeErrors.bottom, matchPolicy.compositionY]];
+    if (limbSizeDelta !== undefined) framing.push([limbSizeDelta, matchPolicy.compositionY]);
   }
-  if (match.settings.direction && !Object.values(match.axes).every(axis =>
-    axis.error !== undefined && near(axis.error, axis.tolerance))) return "alignment";
-  return "near";
+  if (match.settings.direction) {
+    for (const axis of faceAxes) {
+      const comparison = match.axes[axis];
+      if (!comparison) continue;
+      if (comparison.error === undefined) return "analysis";
+      measurements.push([comparison.error, captureFaceTolerance[axis]]);
+    }
+  }
+  if (!measurements.length || measurements.some(([error]) => !Number.isFinite(error))) return "analysis";
+  const within = (factor: number) =>
+    measurements.every(([error, tolerance]) => withinAngleTolerance(error, tolerance * factor)) &&
+    framing.every(([error, tolerance]) => Math.abs(error) <= tolerance * factor);
+  if (within(1)) return "acceptable";
+  return within(autoShootPolicy.nearMatchMultiplier) ? "near" : "alignment";
 }
 
 const tolerances: Record<FaceAxis, number> = {
@@ -153,7 +177,7 @@ export function evaluateAdaptiveMatch(selection: ReferenceSelection, frame?: Fra
     const tolerance = tolerances[axis];
     axes[axis] = {
       target, current: measured ? value : undefined, error, tolerance,
-      status: error === undefined ? "unavailable" : Math.abs(error) <= tolerance ? "matched" : "not-matched",
+      status: error === undefined ? "unavailable" : withinAngleTolerance(error, tolerance) ? "matched" : "not-matched",
     };
   }
   const comparisons = Object.values(axes);
@@ -210,6 +234,11 @@ export function faceCues(match: Pick<ReturnType<typeof evaluateAdaptiveMatch>,
       }];
     }).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   }
+  return eyeCues(match, sustainedEyes);
+}
+
+export function eyeCues(match: Pick<ReturnType<typeof evaluateAdaptiveMatch>, "eyes" | "targetEyes">,
+  sustainedEyes: boolean): GuidanceAction[] {
   if (sustainedEyes && match.eyes === "unavailable") return [{
     key: "face:eyes:visibility", priority: "direction", actor: "system", visual: { kind: "eyes", state: "unavailable" },
     text: "눈 상태를 확인할 수 있도록 얼굴을 화면에 넣고 가림과 조명을 확인해 주세요.",
@@ -305,7 +334,11 @@ export function stableAdaptiveFrame(selection: ReferenceSelection, before: Frame
   const { reference } = selection;
   if (before.multipleSubjects || after.multipleSubjects) return false;
   const faceOnly = reference.kind === "face-only";
-  if (!faceOnly && (!before.pose || !after.pose || !isPoseStable(before.pose, after.pose, reference.scope?.joints, reference.scope?.segments, selection.mode === "pose", multiplier))) return false;
+  const poseOnly = selection.mode === "pose";
+  const scope = reference.scope;
+  const required = scope && poseOnly ? requiredPoseJoints(scope) : scope?.joints;
+  if (!faceOnly && (!before.pose || !after.pose ||
+      !isPoseStable(before.pose, after.pose, required, scope?.segments, poseOnly, multiplier))) return false;
   if (!faceComparisonSettings(selection).direction) return !faceOnly;
   const a = before.face;
   const b = after.face;
@@ -315,7 +348,7 @@ export function stableAdaptiveFrame(selection: ReferenceSelection, before: Frame
     const original = a.direction[axis];
     const current = b.direction[axis];
     return original !== undefined && current !== undefined &&
-      Math.abs(directionDelta(axis, original, current)) <= tolerances[axis] * adaptiveCapturePolicy.maxDirectionChangeRatio * multiplier;
+      Math.abs(directionDelta(axis, original, current)) <= adaptiveCapturePolicy.maxDirectionChange[axis] * multiplier;
   })) return false;
   if (!faceOnly) return true;
   const { width, height } = a.frame;

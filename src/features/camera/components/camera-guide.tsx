@@ -5,10 +5,10 @@ import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference
 import type { MatchStatus } from "../../../types/matching";
 import { guideFrame } from "../../composition/composition-matcher";
 import {
-  adaptiveAutoSample, autoFrameAlignment, buildAdaptiveGuidance, stampGuidanceObservations, evaluateAdaptiveMatch, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame, sustainedEyeIssue,
+  adaptiveAutoSample, autoFrameAlignment, buildAdaptiveGuidance, stampGuidanceObservations, evaluateAdaptiveMatch, eyeCues, faceComparisonSettings, observeEyeCue, stableAdaptiveFrame, sustainedEyeIssue,
 } from "../../guidance/adaptive-match";
 import { captureRejectionText, captureVoiceCue } from "../../guidance/capture-feedback";
-import type { AutoStopReason } from "../../capture/auto-shoot";
+import { isCaptureReady, type AutoStopReason } from "../../capture/auto-shoot";
 import { PoseSkeleton } from "./pose-skeleton";
 import { useLivePose } from "../use-live-pose";
 import { useAutoShoot } from "../use-auto-shoot";
@@ -62,6 +62,7 @@ function CameraGuideAttempt({
     frame: FrameAnalysis;
     match: ReturnType<typeof evaluateAdaptiveMatch>;
     eyeNeedsCorrection: boolean;
+    alignment: ReturnType<typeof autoFrameAlignment>;
   }>();
   const eyeMismatch = useRef<ReturnType<typeof observeEyeCue>>(undefined);
   const lastAutoFace = useRef<number | undefined>(undefined);
@@ -83,18 +84,20 @@ function CameraGuideAttempt({
     const faceTime = analysis.faceSampledAt;
     eyeMismatch.current = observeEyeCue(eyeMismatch.current, match, faceTime ?? sampledAt);
     const sustained = sustainedEyeIssue(eyeMismatch.current);
-    setEvaluation({ frame: analysis, match, eyeNeedsCorrection: sustained });
-    const alignment = sustained ? "eyes" : autoFrameAlignment(selection, match);
-    if (alignment !== "matched" && alignment !== "near") {
+    const frameAlignment = autoFrameAlignment(selection, match);
+    setEvaluation({ frame: analysis, match, eyeNeedsCorrection: sustained, alignment: frameAlignment });
+    const alignment = sustained ? "eyes" : frameAlignment;
+    const action = adaptiveAutoSample(match.settings, alignment, faceTime, lastAutoFace.current);
+    if (action === "reset") {
       lastAutoFace.current = undefined;
       observe(undefined, sampledAt, alignment);
-    } else if (adaptiveAutoSample(match, sustained, faceTime, lastAutoFace.current, alignment === "near") === "observe") {
+    } else if (action === "observe") {
       if (faceTime !== undefined) lastAutoFace.current = faceTime;
       observe(analysis, sampledAt, alignment);
     }
     if (paused || capturing || countdown !== null) return;
-    const candidates = buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained,
-      autoEnabled && match.autoShootMatch && !sustained);
+    const candidates = autoEnabled && isCaptureReady(frameAlignment) ? eyeCues(match, sustained) :
+      buildAdaptiveGuidance(selection, analysis, match, mirror, compositionMode || autoEnabled, sustained);
     const dimensions = videoRef.current && `${videoRef.current.videoWidth}:${videoRef.current.videoHeight}`;
     guidance.sample(stampGuidanceObservations(candidates, analysis, faceOnly, performance.now()),
       sampledAt, dimensions ?? "");
@@ -104,13 +107,17 @@ function CameraGuideAttempt({
   const evaluated = evaluation?.frame === current ? evaluation : undefined;
   const match = evaluated?.match ?? evaluateAdaptiveMatch(selection, current);
   const ready = !evaluated?.eyeNeedsCorrection && (!wantsFace || current?.faceSampledAt !== undefined);
-  const eligibleMatch = ready && (autoEnabled ? match.autoShootMatch : match.status === "matched");
+  const frameAlignment = evaluated?.alignment ?? autoFrameAlignment(selection, match);
+  const captureReady = autoEnabled && ready && isCaptureReady(frameAlignment);
+  const eligibleMatch = autoEnabled ? captureReady : ready && match.status === "matched";
   const rejectionReason = autoRejected ?? rejection;
+  const canShowReady = captureReady && countdown === null && !capturing && !rejectionReason &&
+    (!match.settings.eyes || match.eyes === "matched");
   // Keep the same one-shot announcement across a brief pause of this countdown.
   const voiceFeedback = feedback === "settling" && countdown !== null ? "countdown" : feedback;
-  const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, voiceFeedback, rejectionReason);
+  const statusCue = captureVoiceCue(autoEnabled, eligibleMatch, voiceFeedback, rejectionReason, frameAlignment === "acceptable");
   const correction = !statusCue?.interrupt && live.phase === "tracking" && !capturing &&
-    (!guidance.cue?.advisory || !autoEnabled || !eligibleMatch) ? guidance.cue : undefined;
+    (!captureReady || guidance.cue?.visual?.kind === "eyes") ? guidance.cue : undefined;
   const speechCue = correction
     ? { key: correction.key, text: correction.text, interrupt: correction.priority === "blocking",
       repeat: correction.priority !== "blocking", cancelOnWithdrawal: true }
@@ -206,9 +213,10 @@ function CameraGuideAttempt({
           )}
           {live.phase === "tracking" && (
             <>
-              {!faceOnly && <span>자세 · {labels[match.pose]}</span>}
+              {canShowReady && frameAlignment === "matched" && <span className="font-semibold">촬영 가능</span>}
+              {!faceOnly && <span>자세 · {canShowReady && match.pose === "not-matched" ? "촬영 가능" : labels[match.pose]}</span>}
               {match.faceDirection !== "excluded" && match.faceDirection !== "disabled" &&
-                <span>얼굴 방향 · {labels[match.faceDirection]}</span>}
+                <span>얼굴 방향 · {canShowReady && match.faceDirection === "not-matched" ? "촬영 가능" : labels[match.faceDirection]}</span>}
               {compositionMode && <span>{faceOnly ? "얼굴 구도" : "구도"} · {labels[match.composition]}</span>}
             </>
           )}

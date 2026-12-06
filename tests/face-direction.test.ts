@@ -76,7 +76,7 @@ describe("face direction", () => {
     const reference = { yawProxy: 0, pitchProxy: 0.2, rollDegrees: 179 };
     const current = { ...reference, rollDegrees: -179 };
     expect(compareOrientation(pose(), pose(), { reference, current }).head).toBe("matched");
-    for (const mismatch of [{ yawProxy: 0.08 }, { pitchProxy: 0.3 }, { rollDegrees: 160 }]) {
+    for (const mismatch of [{ yawProxy: 0.11 }, { pitchProxy: 0.33 }, { rollDegrees: 160 }]) {
       expect(compareOrientation(pose(), pose(), { reference, current: { ...current, ...mismatch } }).head)
         .toBe("not-matched");
     }

@@ -61,7 +61,7 @@ describe("Guidance Engine", () => {
       match: {
         ...input.match,
         poseAssessment: { status: "available" as const, result: {
-          matched: false, jointErrors: { leftHip: 21, leftElbow: 20 },
+          matched: false, jointErrors: { leftHip: 55, leftElbow: 26 },
         } },
       },
     };

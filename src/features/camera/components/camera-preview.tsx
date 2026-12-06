@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CaptureResult } from "../../../types/capture";
 import type { FrameAnalysis, ReferenceSelection } from "../../../types/reference";
-import { autoShootPolicy, type AutoStopReason } from "../../capture/auto-shoot";
+import { autoShootPolicy, isCaptureReady, type AutoStopReason } from "../../capture/auto-shoot";
 import { canCapture, capturePhoto, type ShutterCheck } from "../../capture/capture-controller";
 import { adaptiveCapturePolicy, autoFrameAlignment, evaluateAdaptiveMatch, faceComparisonSettings, stableAdaptiveFrame } from "../../guidance/adaptive-match";
 import { useVoiceGuidance } from "../../guidance/voice-guidance";
@@ -55,8 +55,8 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   const videoRef = useRef<HTMLVideoElement>(null);
   const analysisRef = useRef<((frame: HTMLCanvasElement) => FrameAnalysis | undefined) | null>(null);
   const pendingCapture = useRef<PendingCapture | null>(null);
-  const autoRequested = useRef(false);
-  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const autoRequested = useRef(autoEnabled);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState(false);
   const [cameraRequest, setCameraRequest] = useState<CameraRequest>({ facing: "environment" });
@@ -164,11 +164,13 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     };
   }, [cameraRequest]);
 
+  function clearAutoNotice() {
+    clearTimeout(rejectionTimer.current);
+    setAutoRejected(undefined);
+  }
+
   function requestAuto(enabled: boolean) {
-    if (!enabled) {
-      clearTimeout(rejectionTimer.current);
-      setAutoRejected(undefined);
-    }
+    if (!enabled) clearAutoNotice();
     autoRequested.current = enabled;
     setAutoEnabled(enabled);
   }
@@ -192,7 +194,8 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   function switchCamera() {
     if (status.kind !== "ready" || pendingCapture.current) return;
     const facing = status.camera.facing ?? (status.restored ? cameraRequest.previous?.facing : undefined) ?? cameraRequest.facing;
-    requestAuto(false);
+    clearAutoNotice();
+    voice.stop();
     setCaptureError(false);
     setStatus({ kind: "requesting" });
     setCameraRequest({
@@ -218,10 +221,10 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
     const shutterCheck: ShutterCheck | undefined = automatic ? (match, analysis) => {
       if (!analysis) return "analysis";
       const alignment = autoFrameAlignment(selection, match);
-      if (alignment !== "matched" && alignment !== "near") return alignment;
+      if (!isCaptureReady(alignment) && alignment !== "near") return alignment;
       const stable = (factor: number) => stableAdaptiveFrame(selection, automatic.sample, analysis, factor) &&
         stableAdaptiveFrame(selection, automatic.anchor, analysis, factor);
-      if (alignment === "matched" && stable(1)) return "matched";
+      if (isCaptureReady(alignment) && stable(1)) return alignment;
       return stable(autoShootPolicy.nearMatchMultiplier) ? (alignment === "near" ? "near" : "near-movement") : "movement";
     } : undefined;
     pendingCapture.current = pending;
@@ -238,7 +241,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           pending.checkRetry = waiting && shutterCheck ? (analysis, sampledAt) => {
             if (sampledAt === undefined || performance.now() - sampledAt >= adaptiveCapturePolicy.maxSampleGapMs) return "analysis";
             const check = shutterCheck(evaluateAdaptiveMatch(selection, analysis), analysis);
-            return check === "matched" || check === "near" || check === "near-movement" ? undefined : check;
+            return check === "near-movement" || isCaptureReady(check) || check === "near" ? undefined : check;
           } : undefined;
         },
       });
@@ -294,7 +297,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
   function changeFaceSetting(setting: keyof typeof faceSettings, checked: boolean) {
     if (!ready || pendingCapture.current || (setting === "direction" && (faceOnly || !canCompareDirection)) ||
       (setting === "eyes" && !canCompareEyes)) return;
-    requestAuto(false);
+    clearAutoNotice();
     voice.stop();
     onFaceSettingsChange({ ...faceSettings, [setting]: checked });
   }
@@ -311,12 +314,13 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
             disabled={capturing} className={controlClass} onClick={voice.toggle}>
             <CameraIcon name={voice.enabled ? "sound" : "mute"} />
           </button>
-          <button type="button" aria-label="자동 촬영" aria-pressed={autoEnabled} disabled={!ready || capturing || guidancePaused} className={controlClass} onClick={() => requestAuto(!autoEnabled)}>
+          <button type="button" aria-label="자동 촬영" aria-pressed={autoEnabled} disabled={!ready || capturing} className={controlClass} onClick={() => requestAuto(!autoEnabled)}>
             <CameraIcon name="timer" />
           </button>
           <button type="button" aria-label="시각 가이드" aria-pressed={!guidancePaused} disabled={!ready || capturing} className={controlClass} onClick={() => {
             if (pendingCapture.current) return;
-            requestAuto(false);
+            clearAutoNotice();
+            voice.stop();
             setGuidancePaused(paused => !paused);
           }}>
             <CameraIcon name="guide" />
@@ -390,7 +394,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           {([["pose", "포즈"], ["full-composition", "포즈 · 구도"]] as const).map(([mode, label]) => (
             <button key={mode} type="button" aria-pressed={selection.mode === mode} disabled={!ready || capturing} onClick={() => {
               if (pendingCapture.current || selection.mode === mode) return;
-              requestAuto(false);
+              clearAutoNotice();
               voice.stop();
               onModeChange(mode);
             }} className="min-h-11 rounded-full px-4 text-sm font-semibold text-neutral-500 aria-pressed:bg-neutral-100 aria-pressed:text-neutral-900 disabled:opacity-50">
@@ -424,8 +428,6 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           <div className="flex justify-end gap-0.5">
             <button type="button" aria-label="미리보기 좌우 반전" aria-pressed={previewMirror} disabled={!ready || capturing} onClick={() => {
               if (pendingCapture.current) return;
-              requestAuto(false);
-              voice.stop();
               setPreviewMirror(value => !value);
             }} className={`${controlClass} flex-col gap-1 text-xs`}>
               <CameraIcon name="mirror" />
@@ -442,7 +444,7 @@ export function CameraPreview({ selection, onModeChange, onFaceSettingsChange, o
           {ready && status.camera.facing && (
             <p className="sr-only">{status.camera.facing === "user" ? "전면 카메라" : "후면 카메라"}</p>
           )}
-          {ready && autoEnabled && !capturing && <p>{faceOnly
+          {ready && autoEnabled && !guidancePaused && !capturing && <p>{faceOnly
             ? "얼굴을 화면에 넣고 고개 방향을 잠시 유지해 주세요."
             : "레퍼런스에 보이는 부위를 화면에 넣고 자세를 잠시 유지해 주세요."}</p>}
           {capturing && <p role="status">촬영 결과를 준비하고 있습니다.</p>}

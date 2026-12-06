@@ -115,7 +115,7 @@ describe("manual capture", () => {
     landmarks[7] = { x: 0.55, y: 0.5 };
     landmarks[8] = { x: 0.45, y: 0.5 };
     const pose = { frame: { width: 1600, height: 1200 }, landmarks };
-    const reference = { ...selection.reference, pose, faceDirection: { yawProxy: 0.10, pitchProxy: 0.27, rollDegrees: 0 } };
+    const reference = { ...selection.reference, pose, faceDirection: { yawProxy: 0.14, pitchProxy: 0.27, rollDegrees: 0 } };
     return { pose, selected: { ...selection, reference } };
   }
 
@@ -163,7 +163,7 @@ describe("review diagnosis", () => {
     mode: "full-composition",
     capturedAtMs: 2000,
     status: "not-matched",
-    pose: { status: "available", result: { matched: false, jointErrors: { leftHip: 16 } } },
+    pose: { status: "available", result: { matched: false, jointErrors: { leftElbow: 26 } } },
     composition: {
       status: "available",
       result: { matched: false, positionError: 0.07, sizeError: 0.1, edgeErrors: { left: 0, right: 0.065, top: 0, bottom: 0.08 } },

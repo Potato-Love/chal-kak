@@ -107,6 +107,7 @@ describe("capture feedback", () => {
     expect(captureVoiceCue(true, true, "moving")?.key).toBe("capture:moving");
     expect(captureVoiceCue(true, true, "countdown")?.key).toBe("capture:countdown");
     expect(captureVoiceCue(true, false, undefined, true)?.key).toBe("capture:cancelled");
+    expect(captureVoiceCue(true, true, undefined, false, true)?.key).toBe("capture:ready");
     expect(captureVoiceCue(false, false)).toBeUndefined();
   });
 });
