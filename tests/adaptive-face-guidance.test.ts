@@ -71,8 +71,8 @@ describe("adaptive reference validation", () => {
 describe("adaptive comparison and cues", () => {
   it.each([
     ["yawProxy", -0.13, "오른쪽", "왼쪽"],
-    ["pitchProxy", 0.32, "들어", "들어"],
-    ["rollDegrees", 12, "왼쪽", "오른쪽"],
+    ["pitchProxy", 0.34, "들어", "들어"],
+    ["rollDegrees", 18, "왼쪽", "오른쪽"],
   ] as const)("records signed %s error and uses screen coordinates for cues", (axis, value, plain, mirrored) => {
     const selection = select();
     const analysis = { face: { ...face, direction: { ...face.direction, [axis]: value } } };
@@ -82,6 +82,43 @@ describe("adaptive comparison and cues", () => {
     expect(buildAdaptiveGuidance(selection, analysis, match, false, true, false)[0].text).toContain(plain);
     expect(buildAdaptiveGuidance(selection, analysis, match, true, true, false)[0].text).toContain(mirrored);
   });
+
+  it.each([
+    ["yawProxy", .085, .095, .096, .032],
+    ["pitchProxy", .10, .11, .111, .039],
+    ["rollDegrees", 13, 15, 15.1, 4.5],
+  ] as const)("separates exact and capture-ready %s without loosening movement", (axis, exact, within, beyond, movement) => {
+    const selection = select();
+    const offset = (delta: number) => ({ face: { ...face,
+      direction: { ...face.direction, [axis]: face.direction[axis]! + delta } } });
+    const classify = (delta: number) => autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, offset(delta)));
+    expect(classify(exact)).toBe("matched");
+    expect(classify(within)).toBe("acceptable");
+    expect(classify(beyond)).toBe("near");
+    expect(stableAdaptiveFrame(selection, { face }, offset(movement))).toBe(false);
+    expect(evaluateAdaptiveMatch(selection, { ...offset(within), multipleSubjects: true }).autoShootMatch).toBe(false);
+  });
+
+  it.each([["x", .048, .051], ["y", .043, .046]] as const)(
+    "allows the small %s framing adjustment only up to the new composition tolerance",
+    (axis, within, beyond) => {
+      const selection = select();
+      const offset = (delta: number) => {
+        const moved = axis === "x"
+          ? { ...bounds, left: bounds.left + delta, right: bounds.right + delta }
+          : { ...bounds, top: bounds.top + delta, bottom: bounds.bottom + delta };
+        return { face: { ...face, composition: { ...face.composition, bounds: moved } } };
+      };
+      const composition = { ...selection, mode: "full-composition" as const };
+      expect(evaluateAdaptiveMatch(composition, offset(within)).autoShootMatch).toBe(true);
+      expect(evaluateAdaptiveMatch(composition, offset(beyond)).autoShootMatch).toBe(false);
+      expect(evaluateAdaptiveMatch(selection, offset(beyond)).autoShootMatch).toBe(true);
+      const withRoll = (delta: number) => ({ face: { ...offset(delta).face, direction: { ...face.direction, rollDegrees: 14 } } });
+      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, withRoll(within)))).toBe("acceptable");
+      expect(autoFrameAlignment(composition, evaluateAdaptiveMatch(composition, withRoll(beyond)))).toBe("near");
+      expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, withRoll(beyond)))).toBe("acceptable");
+    },
+  );
 
   it("keeps framing and eye comparison independent of the pose-mode core condition", () => {
     const selection = select();
@@ -211,13 +248,13 @@ describe("adaptive shutter and session", () => {
   it("skips near poses and blinking candidates and saves only the later exact frame that matches the eye goal", async () => {
     vi.useFakeTimers();
     const selection = select();
-    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.068 } } };
-    const exact = { face };
+    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.11 } } };
+    const exact = { face: { ...face, direction: { ...face.direction, yawProxy: 0.025 } } };
     expect(autoFrameAlignment(selection, evaluateAdaptiveMatch(selection, near))).toBe("near");
     expect(evaluateAdaptiveMatch(selection, near).autoShootMatch).toBe(false);
     const run = camera(selection, [near,
-      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.045 } } },
-      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.02 } } },
+      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.081 } } },
+      { face: { ...face, eyes: "open", direction: { ...face.direction, yawProxy: 0.052 } } },
       exact], true);
     run.video.currentTime = 0.2;
     await vi.advanceTimersByTimeAsync(110);
@@ -232,8 +269,8 @@ describe("adaptive shutter and session", () => {
 
   it.each(["timeout", "loss", "large mismatch"] as const)("cannot encode a near frame after %s", async scenario => {
     vi.useFakeTimers();
-    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.068 } } };
-    const bad = scenario === "loss" ? undefined : { face: { ...face, direction: { ...face.direction, yawProxy: 0.09 } } };
+    const near = { face: { ...face, direction: { ...face.direction, yawProxy: 0.11 } } };
+    const bad = scenario === "loss" ? undefined : { face: { ...face, direction: { ...face.direction, yawProxy: 0.13 } } };
     const run = camera(select(), [near, bad], true);
     if (scenario !== "timeout") run.video.currentTime = 0.2;
     await vi.advanceTimersByTimeAsync(adaptiveCapturePolicy.eyeRetryMs + 100);
@@ -245,12 +282,86 @@ describe("adaptive shutter and session", () => {
   it("rejects large motion between consecutive shutter candidates", async () => {
     vi.useFakeTimers();
     const faceAt = (yawProxy: number) => ({ face: { ...face, direction: { ...face.direction, yawProxy } } });
-    const run = camera(select(), [faceAt(0.068), faceAt(-0.055)], true);
+    const run = camera(select(), [faceAt(0.11), faceAt(-0.055)], true);
     run.video.currentTime = 0.2;
     await vi.advanceTimersByTimeAsync(110);
     await expect(run.result).resolves.toBeUndefined();
     expect(run.onRejected).toHaveBeenCalledWith("movement");
     expect(run.encode).not.toHaveBeenCalled();
+  });
+
+  const rollAt = (rollDegrees: number, eyes: FaceSample["eyes"] = "closed") => ({
+    face: { ...face, direction: { ...face.direction, rollDegrees }, eyes },
+  });
+
+  it("prefers a later exact shutter candidate and preserves its actual error", async () => {
+    vi.useFakeTimers();
+    const run = camera(select(), [rollAt(15), rollAt(12.5)], true);
+    expect(run.encode).not.toHaveBeenCalled();
+    run.video.currentTime = 0.2;
+    await vi.advanceTimersByTimeAsync(110);
+    const result = await run.result;
+    expect(result?.snapshot).toMatchObject({ status: "matched", face: { direction: "matched", axes: { rollDegrees: { error: -12.5 } } } });
+    expect(result?.snapshot.captureMatch).toBeUndefined();
+    expect(run.encode).toHaveBeenCalledOnce();
+  });
+
+  it("accepts only the latest fresh acceptable candidate after the 400ms preference window", async () => {
+    vi.useFakeTimers();
+    const run = camera(select(), [rollAt(15), rollAt(14.8), rollAt(14.6), rollAt(14.4), rollAt(14)], true);
+    for (let i = 1; i <= 4; i++) {
+      expect(run.encode).not.toHaveBeenCalled();
+      run.video.currentTime = 0.2 * i;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const result = await run.result;
+    expect(result?.snapshot).toMatchObject({ status: "not-matched", captureMatch: "acceptable",
+      face: { direction: "not-matched", axes: { rollDegrees: { error: -14 } } } });
+    expect(diagnoseCapture(result!.snapshot).details).toContainEqual({ label: "고개 기울기", result: "차이 있음" });
+    expect(run.encode).toHaveBeenCalledOnce();
+  });
+
+  it.each(["disappears", "blinks", "exits tolerance", "second subject"] as const)(
+    "does not fall back to an older acceptable frame when the latest subject %s", async scenario => {
+      vi.useFakeTimers();
+      const invalid = {
+        disappears: undefined,
+        blinks: rollAt(14, "open"),
+        "exits tolerance": rollAt(15.5),
+        "second subject": { ...rollAt(14), multipleSubjects: true },
+      }[scenario];
+      const run = camera(select(), [rollAt(14), rollAt(14.2), rollAt(14.4), rollAt(14.6), invalid], true);
+      for (let i = 1; i <= 4; i++) {
+        run.video.currentTime = 0.2 * i;
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(run.result).resolves.toBeUndefined();
+      expect(run.encode).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the 800ms shutter deadline when the first usable candidate arrives late", async () => {
+    vi.useFakeTimers();
+    const run = camera(select(), [rollAt(14, "open"), rollAt(14, "open"), rollAt(14, "open"),
+      rollAt(14, "open"), rollAt(14, "open"), rollAt(14)], true);
+    for (let i = 1; i <= 8; i++) {
+      run.video.currentTime = 0.2 * i;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    await expect(run.result).resolves.toBeUndefined();
+    expect(run.encode).not.toHaveBeenCalled();
+  });
+
+  it("does not start the 400ms window until the eyes match", async () => {
+    vi.useFakeTimers();
+    const run = camera(select(), [rollAt(14, "open"), rollAt(14, "open"), rollAt(14)], true);
+    for (let i = 1; i <= 6; i++) {
+      expect(run.encode).not.toHaveBeenCalled();
+      run.video.currentTime = 0.2 * i;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    await expect(run.result).resolves.toMatchObject({ snapshot: { captureMatch: "acceptable", face: { eyes: "matched" } } });
   });
 
   it("encodes only the frozen candidate whose eyes match and records the expected closure", async () => {

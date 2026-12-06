@@ -1,7 +1,7 @@
 import type { MatchAssessment, PoseMatchResult, PoseMeasurement, SegmentMeasurement } from "../../types/matching";
 import type { ReferenceScope } from "../../types/reference";
 import type { PoseData } from "../../types/pose";
-import { jointAngleTolerance, matchPolicy, usableBodyJoint, type bodyJointVisibility, validProjectedSegment } from "../matching/match-policy";
+import { isAdvisoryJointAngle, jointAngleTolerance, segmentAngleTolerance, usableBodyJoint, type bodyJointVisibility, validProjectedSegment, withinAngleTolerance } from "../matching/match-policy";
 
 export const poseAngles = [
   ["leftElbow", 11, 13, 15], ["rightElbow", 12, 14, 16],
@@ -14,6 +14,21 @@ export const poseSegments = [
   ["leftThigh", 23, 25], ["leftLowerLeg", 25, 27],
   ["rightThigh", 24, 26], ["rightLowerLeg", 26, 28],
 ] as const;
+
+/** Keep hip-only landmarks out of pose-mode readiness and motion checks. */
+export function requiredPoseJoints(scope: ReferenceScope) {
+  if (scope.kind !== "partial" || !scope.angles.some(isAdvisoryJointAngle)) return scope.joints;
+  const required = new Set<number>();
+  for (const [name, a, b, c] of poseAngles) {
+    if (!isAdvisoryJointAngle(name) && scope.angles.includes(name)) {
+      required.add(a).add(b).add(c);
+    }
+  }
+  for (const [name, a, b] of poseSegments) {
+    if (scope.segments.includes(name)) required.add(a).add(b);
+  }
+  return scope.joints.filter(index => required.has(index));
+}
 
 function signedAngleDifference(a: number, b: number) {
   return ((a - b + 540) % 360) - 180;
@@ -47,15 +62,20 @@ export function readPoseComparison(reference: PoseData, current: PoseData, scope
     [reference.landmarks[index], current.landmarks[index]].flatMap(point =>
       [point.visibility ?? 0, point.presence ?? 1])));
   let matched = true;
-  let complete = !missing.length;
+  let complete = true;
+  let comparedCore = false;
 
   for (const [name, a, b, c] of poseAngles) {
     if (scope && !scope.angles.includes(name)) continue;
-    if ([a, b, c].some(index => missing.includes(index))) continue;
+    const advisory = isAdvisoryJointAngle(name);
+    if (missing.includes(a) || missing.includes(b) || missing.includes(c)) {
+      if (!advisory) complete = false;
+      continue;
+    }
     const target = jointAngle(reference, a, b, c);
     const actual = jointAngle(current, a, b, c);
     if (target === null || actual === null) {
-      complete = false;
+      if (!advisory) complete = false;
       continue;
     }
     const deltaDegrees = Math.abs(target) - Math.abs(actual);
@@ -64,13 +84,18 @@ export function readPoseComparison(reference: PoseData, current: PoseData, scope
       targetDegrees: Math.abs(target), currentDegrees: Math.abs(actual), deltaDegrees,
       confidence: confidence(a, b, c), currentSweepDegrees: actual,
     };
-    const tolerance = jointAngleTolerance(name);
-    if (jointErrors[name] > tolerance) matched = false;
+    if (!advisory) {
+      comparedCore = true;
+      if (!withinAngleTolerance(jointErrors[name], jointAngleTolerance(name))) matched = false;
+    }
   }
 
   for (const [name, a, b] of poseSegments) {
     if (scope && !scope.segments.includes(name)) continue;
-    if (missing.includes(a) || missing.includes(b)) continue;
+    if (missing.includes(a) || missing.includes(b)) {
+      complete = false;
+      continue;
+    }
     const target = projectedDirection(reference, a, b);
     const actual = projectedDirection(current, a, b);
     if (target === null || actual === null) {
@@ -83,10 +108,11 @@ export function readPoseComparison(reference: PoseData, current: PoseData, scope
       targetDegrees: target.degrees, currentDegrees: actual.degrees, deltaDegrees,
       targetDirection: target.unit, currentDirection: actual.unit, confidence: confidence(a, b),
     };
-    if (segmentErrors[name] > matchPolicy.segmentDegrees) matched = false;
+    comparedCore = true;
+    if (!withinAngleTolerance(segmentErrors[name], segmentAngleTolerance(name, scope?.kind))) matched = false;
   }
-  const result: PoseMatchResult = { matched: complete && matched, jointErrors, segmentErrors, measurements: { joints, segments } };
-  const assessment: MatchAssessment<PoseMatchResult> = complete && Object.keys(jointErrors).length
+  const result: PoseMatchResult = { matched: complete && comparedCore && matched, jointErrors, segmentErrors, measurements: { joints, segments } };
+  const assessment: MatchAssessment<PoseMatchResult> = complete && comparedCore
     ? { status: "available", result } : { status: "unavailable" };
   return { assessment, parts: result };
 }

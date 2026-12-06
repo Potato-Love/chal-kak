@@ -12,7 +12,7 @@ export const captureRejectionText: Record<AutoStopReason, string> = {
 export type CaptureFeedback = "holding" | "moving" | "countdown" | "cancelled" | "settling";
 
 export function captureVoiceCue(
-  autoEnabled: boolean, matched: boolean, feedback?: CaptureFeedback, rejected: AutoStopReason | boolean = false,
+  autoEnabled: boolean, matched: boolean, feedback?: CaptureFeedback, rejected: AutoStopReason | boolean = false, acceptable = false,
 ): VoiceCue | undefined {
   if (autoEnabled && (rejected || feedback === "cancelled")) {
     return { key: "capture:cancelled", text: captureRejectionText[typeof rejected === "string" ? rejected : "alignment"], interrupt: true, repeat: false };
@@ -27,5 +27,6 @@ export function captureVoiceCue(
   if (autoEnabled && feedback === "holding") {
     return { key: "capture:holding", text: "좋아요, 그대로 유지해 주세요.", repeat: false };
   }
+  if (autoEnabled && acceptable) return { key: "capture:ready", text: "촬영할 수 있어요.", repeat: false };
   return { key: "capture:matched", text: "좋아요, 잘 맞았어요.", repeat: false };
 }

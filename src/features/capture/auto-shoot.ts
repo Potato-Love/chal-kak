@@ -7,6 +7,7 @@ export const autoShootPolicy = {
   countdownMs: 2_000,
   maxSampleGapMs: 500,
   wobbleGraceMs: 250,
+  preferExactMs: 400,
   nearMatchMultiplier: 1.2,
   maxCommonTravelRatio: 0.08,
   maxJointTravelRatio: 0.04,
@@ -68,6 +69,12 @@ export interface StableWindow<T> {
 }
 
 export type AutoStopReason = "movement" | "alignment" | "analysis" | "eyes";
+export type CaptureAlignment = "matched" | "acceptable" | "near" | AutoStopReason;
+
+export function isCaptureReady(alignment: CaptureAlignment): alignment is "matched" | "acceptable" {
+  return alignment === "matched" || alignment === "acceptable";
+}
+
 type Stability<T> = (a: T, b: T, multiplier?: number) => boolean;
 
 interface AutoShootStep<T> {
@@ -83,16 +90,16 @@ export function advanceAutoShoot(
 ): AutoShootStep<PoseData>;
 export function advanceAutoShoot<T>(
   window: StableWindow<T> | null, pose: T | undefined, sampledAt: number, stable: Stability<T>,
-  alignment?: "matched" | "near" | AutoStopReason,
+  alignment?: CaptureAlignment,
 ): AutoShootStep<T>;
 export function advanceAutoShoot<T>(
   window: StableWindow<T> | null, pose: T | undefined, sampledAt: number,
-  stability?: readonly number[] | Stability<T>, alignment: "matched" | "near" | AutoStopReason = "matched",
+  stability?: readonly number[] | Stability<T>, alignment: CaptureAlignment = "matched",
 ): AutoShootStep<T> {
   const stable = typeof stability === "function" ? stability :
     (a: T, b: T, multiplier?: number) => isPoseStable(a as PoseData, b as PoseData, stability, undefined, false, multiplier);
   const stopped = (reason: AutoStopReason): AutoShootStep<T> => ({ window: null, countdown: null, shouldCapture: false, reason });
-  if (alignment !== "matched" && alignment !== "near") return stopped(alignment);
+  if (alignment !== "acceptable" && alignment !== "matched" && alignment !== "near") return stopped(alignment);
   if (pose === undefined || (window && sampledAt <= window.sampledAt)) return stopped("analysis");
   if (window && sampledAt - window.sampledAt >= autoShootPolicy.maxSampleGapMs) return stopped("analysis");
 

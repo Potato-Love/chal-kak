@@ -3,12 +3,12 @@ import type { PoseData } from "../../types/pose";
 import type { FrameAnalysis, ReferenceSelection } from "../../types/reference";
 import { estimateCaptureFace } from "../../lib/mediapipe/capture-face";
 import { guideFrame, poseInOutputFrame } from "../composition/composition-matcher";
-import { adaptiveCapturePolicy, evaluateAdaptiveMatch, faceCompositionDistance, stableAdaptiveFrame } from "../guidance/adaptive-match";
+import { adaptiveCapturePolicy, autoFrameAlignment, evaluateAdaptiveMatch, faceCompositionDistance, stableAdaptiveFrame } from "../guidance/adaptive-match";
 import { bodyCompositionDistance } from "../guidance/guidance-engine";
 import { faceDirectionsMatch } from "../orientation/face-direction";
 import { compareOrientation } from "../orientation/orientation-analyzer";
 import { analyzeBody3D } from "../pose/body-local-3d-comparator";
-import { autoShootPolicy, type AutoStopReason } from "./auto-shoot";
+import { autoShootPolicy, isCaptureReady, type CaptureAlignment, type AutoStopReason } from "./auto-shoot";
 import { estimateCaptureSharpness } from "./sharpness";
 
 const jpegQuality = 0.95;
@@ -67,7 +67,7 @@ function waitForNewFrame(video: HTMLVideoElement, time: number, deadline: number
 }
 
 export type ShutterCheck = (match: ReturnType<typeof evaluateAdaptiveMatch>, analysis?: FrameAnalysis) =>
-  "matched" | "near" | "near-movement" | AutoStopReason;
+  CaptureAlignment | "near-movement";
 
 export async function capturePhoto({
   video, selection, signal, capturedAtMs, analyze, acceptFrame, analyzeFrame, acceptAnalysis, shutterCheck, onShutterRetry, onRejected,
@@ -98,6 +98,8 @@ export async function capturePhoto({
   let previous: FrameAnalysis | undefined;
   let previousAt = performance.now();
   let retryReason: AutoStopReason | undefined;
+  let preferExactUntil: number | undefined;
+  let captureMatch: MatchSnapshot["captureMatch"];
   let analysis: FrameAnalysis | undefined;
   let match: ReturnType<typeof evaluateAdaptiveMatch>;
   const reject = (reason: AutoStopReason): undefined => {
@@ -118,7 +120,7 @@ export async function capturePhoto({
     if (acceptAnalysis && !acceptAnalysis(match, analysis)) return;
 
     const verdict = shutterCheck?.(match, analysis) ?? "matched";
-    if (verdict !== "matched" && verdict !== "near" && verdict !== "near-movement") return reject(verdict);
+    if (verdict !== "near-movement" && verdict !== "near" && !isCaptureReady(verdict)) return reject(verdict);
     if (previous && (!analysis || startedAt - previousAt >= adaptiveCapturePolicy.maxSampleGapMs)) return reject("analysis");
     let retryMovement = verdict === "near-movement";
     if (previous && analysis && !stableAdaptiveFrame(selection, previous, analysis)) {
@@ -127,10 +129,18 @@ export async function capturePhoto({
       }
       retryMovement = true;
     }
-    const needsAlignment = verdict === "near" || (!!shutterCheck && !match.autoShootMatch);
+    const alignment = shutterCheck && autoFrameAlignment(selection, match);
+    if (alignment === "analysis" || alignment === "alignment") return reject(alignment);
+    const needsAlignment = verdict === "near" || alignment === "near";
     const needsEyes = automatic && match.settings.eyes && match.eyes !== "matched";
-    const waitingFor = retryMovement ? "movement" : needsAlignment ? "alignment" : needsEyes ? "eyes" : undefined;
-    if (automatic && performance.now() >= deadline) return reject(waitingFor ?? retryReason ?? "analysis");
+    let waitingFor: AutoStopReason | undefined = retryMovement ? "movement" : needsAlignment ? "alignment" : needsEyes ? "eyes" : undefined;
+    const now = performance.now();
+    if (automatic && now >= deadline) return reject(waitingFor ?? retryReason ?? "analysis");
+    if (!waitingFor && alignment === "acceptable") {
+      preferExactUntil ??= now + autoShootPolicy.preferExactMs;
+      if (now < preferExactUntil) waitingFor = "alignment";
+      else captureMatch = "acceptable";
+    }
     if (!waitingFor) {
       if (previous) onShutterRetry?.(false);
       break;
@@ -177,6 +187,7 @@ export async function capturePhoto({
     capturedAtMs: frameAtMs,
     mirrored: false,
     status,
+    ...(captureMatch && { captureMatch }),
     scope: match.scope,
     missingJoints: match.missing,
     pose: poseAssessment.status === "available" ? {

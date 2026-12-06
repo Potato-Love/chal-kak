@@ -1,7 +1,7 @@
 import type { MatchStatus } from "../../../types/matching";
 import { guideFrame } from "../../composition/composition-matcher";
 import type { evaluateLiveMatch } from "../../guidance/live-match";
-import { inFrame, jointAngleTolerance, matchPolicy, usableLandmark } from "../../matching/match-policy";
+import { inFrame, isAdvisoryJointAngle, jointAngleTolerance, segmentAngleTolerance, usableLandmark, withinAngleTolerance } from "../../matching/match-policy";
 import { poseAngles, poseSegments } from "../../pose/pose-matcher";
 
 const connections = [
@@ -11,9 +11,9 @@ const connections = [
 const joints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28] as const;
 const colors = { matched: "#6ee7a5", "not-matched": "#facc62", unavailable: "#d4d4d4", context: "#d4d4d4" };
 
-function partStatus(error: number | undefined, tolerance: number, inView: boolean): MatchStatus {
+function partStatus(error: number | undefined, tolerance: number, inView: boolean, advisory = false): MatchStatus {
   if (error === undefined || !inView) return "unavailable";
-  return error <= tolerance ? "matched" : "not-matched";
+  return (advisory ? error < tolerance : withinAngleTolerance(error, tolerance)) ? "matched" : "not-matched";
 }
 
 export function PoseSkeleton({ body }: { body: ReturnType<typeof evaluateLiveMatch> }) {
@@ -30,7 +30,7 @@ export function PoseSkeleton({ body }: { body: ReturnType<typeof evaluateLiveMat
         const segment = poseSegments.find(([, start, end]) => start === from && end === to);
         const name = segment?.[0];
         const compared = name && (!scope || scope.segments.includes(name));
-        const state = compared ? partStatus(poseParts?.segmentErrors?.[name], matchPolicy.segmentDegrees, visible(from, to)) : "context";
+        const state = compared ? partStatus(poseParts?.segmentErrors?.[name], segmentAngleTolerance(name, scope?.kind), visible(from, to)) : "context";
         return <line key={`${from}-${to}`} data-body-part={compared ? name : undefined} data-part-status={state}
           x1={a.x * width} y1={a.y * height} x2={b.x * width} y2={b.y * height}
           stroke={colors[state]} strokeWidth={state === "context" ? 1.5 : 3}
@@ -43,13 +43,16 @@ export function PoseSkeleton({ body }: { body: ReturnType<typeof evaluateLiveMat
         const angle = poseAngles.find(([, , joint]) => joint === index);
         const name = angle?.[0];
         const compared = angle && (!scope || scope.angles.includes(angle[0]));
+        const advisory = name && isAdvisoryJointAngle(name);
+        const error = name ? poseParts?.jointErrors[name] : undefined;
         const state = compared
-          ? partStatus(poseParts?.jointErrors[angle[0]], jointAngleTolerance(angle[0]), visible(angle[1], angle[2], angle[3]))
+          ? partStatus(error, jointAngleTolerance(angle[0]), visible(angle[1], angle[2], angle[3]), !!advisory)
           : "context";
         return <circle key={index} data-body-part={compared ? name : undefined} data-part-status={state}
           cx={point.x * width} cy={point.y * height} r={state === "not-matched" ? 3.5 : 2.5}
           stroke={colors[state]} strokeWidth="1.5" fill={state === "matched" ? colors[state] : "none"}
-          strokeDasharray={state === "unavailable" ? "2 2" : undefined} opacity={state === "context" ? 0.55 : undefined} />;
+          strokeDasharray={state === "unavailable" || advisory ? "2 2" : undefined}
+          opacity={state === "context" || advisory ? 0.55 : undefined} />;
       })}
     </g>
   );
